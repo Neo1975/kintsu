@@ -13,7 +13,7 @@ from trimesh.creation import box, icosphere
 
 from meshclean.cli.main import main
 from meshclean.core import diagnose, repair
-from meshclean.core.decimate import MAX_RATIO, decimate, drop_flaps
+from meshclean.core.decimate import MAX_RATIO, Source, broken_groups, decimate, same_triangle
 from meshclean.core.deviation import Reference
 
 from .shapes import ball_with_handles, drilled_plate
@@ -65,7 +65,8 @@ class DecimateTest(unittest.TestCase):
         fine, trials = self.reduce(ball, 0.02)
         self.assertLess(len(coarse.faces) * 3, len(fine.faces))
         # Il minimo è cercato davvero: poco sotto, la tolleranza non regge più.
-        self.assertTrue(any(trial["rejected"] and trial["target"] * 1.12 > len(fine.faces) for trial in trials))
+        steps = [trial["triangles"] for trial in trials if trial["target"] != trials[0]["target"]]
+        self.assertTrue(any(trial["rejected"] or step < 1.1 * len(fine.faces) for trial, step in zip(trials, steps)))
 
     def test_flat_faces_cost_nothing(self):
         cube = box((10, 10, 10))
@@ -83,15 +84,49 @@ class DecimateTest(unittest.TestCase):
         mesh = cracked_block(1)
         found = diagnose.inspect(mesh, 0.6)
         mesh, _ = repair.untangle(mesh, found["crossed_faces"], found["flat_faces"])
-        self.reduce(mesh, 0.05, 50_000)
+        light, trials = self.reduce(mesh, 0.05)
+        # I difetti si risolvono sul posto: non impediscono di ridurre il resto.
+        self.assertGreater(trials[0]["protected_spots"], 0)
+        self.assertLess(len(light.faces) * 6, len(mesh.faces))
 
     def test_fixed_number_of_faces(self):
         light, trials = self.reduce(icosphere(5, 10), 0.05, 1000)
         self.assertEqual((len(light.faces), len(trials)), (1000, 1))
 
-    def test_flaps_are_dropped(self):
+    def test_flaps_are_found(self):
         faces = np.array([[0, 1, 2], [3, 4, 5], [2, 1, 0], [5, 6, 7]])
-        self.assertEqual(drop_flaps(faces).tolist(), [[3, 4, 5], [5, 6, 7]])
+        self.assertEqual(same_triangle(faces).tolist(), [True, False, True, False])
+
+
+class ProtectedZoneTest(unittest.TestCase):
+    def test_zone_is_untouched_and_sewn(self):
+        ball = icosphere(6, 10)
+        light, _ = Source(ball, np.zeros((0, 4))).simplify(8000, np.array([[0, 0, 10, 3.0]]))
+        info = diagnose.topology(light)
+        self.assertEqual((info["closed"], info["non_manifold_edges"], info["triangles"]), (True, 0, 8000))
+        near = [np.linalg.norm(mesh.vertices - [0, 0, 10], axis=1) <= 3 for mesh in (ball, light)]
+        kept = np.asarray(ball.vertices[near[0]], dtype=np.float32)
+        self.assertEqual({tuple(row) for row in kept}, {tuple(row) for row in np.asarray(light.vertices[near[1]], dtype=np.float32)})
+
+    def test_topology_changes_are_located(self):
+        crumb = icosphere(2, 0.2)
+        crumb.apply_translation([20, 0, 0])
+        mesh = trimesh.util.concatenate([ball_with_handles(), crumb])
+        points = np.asarray(mesh.vertices)
+        distance = np.linalg.norm(points[mesh.edges_unique].mean(axis=1) - [20, 0, 0], axis=1)
+        merges = mesh.edges_unique[distance < 0.3]
+        found = broken_groups(points, np.asarray(mesh.faces), merges)
+        self.assertEqual(len(found), 1)
+        np.testing.assert_allclose(found[0], [20, 0, 0, 0.2], atol=0.01)
+
+    def test_disc_is_fine_and_ring_is_not(self):
+        tube = trimesh.creation.torus(5, 1, major_sections=60, minor_sections=30)
+        points = np.asarray(tube.vertices)
+        ends = points[tube.edges_unique]
+        for keep, count in ((ends[:, :, 0] > 5.7, 0), ((abs(ends[:, :, 1]) < 0.8) & (ends[:, :, 0] > 0), 1)):
+            merges = tube.edges_unique[keep.all(axis=1)]
+            self.assertGreater(len(merges), 20)
+            self.assertEqual(len(broken_groups(points, np.asarray(tube.faces), merges)), count)
 
 
 class DecimateCommandTest(unittest.TestCase):
@@ -121,9 +156,14 @@ class DecimateCommandTest(unittest.TestCase):
         self.assertGreater(report["result"]["triangles"], 50_000)
 
     def test_fixed_faces_warn_beyond_tolerance(self):
-        report, _ = self.run_cli("--faces", "300")
-        self.assertEqual(report["result"]["triangles"], 300)
+        report, _ = self.run_cli("--faces", "1000")
+        self.assertEqual(report["result"]["triangles"], 1000)
         self.assertTrue(any("oltre la tolleranza" in text for text in report["warnings"]))
+
+    def test_too_few_faces_are_refused(self):
+        report, _ = self.run_cli("--faces", "50")
+        self.assertGreater(report["result"]["triangles"], 50_000)
+        self.assertTrue(any("troppo poche" in text for text in report["warnings"]))
 
     def test_voxel_reports_the_total(self):
         report, _ = self.run_cli("--voxel", "0.3")

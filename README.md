@@ -125,8 +125,8 @@ Lo scostamento si misura su 200.000 punti per verso, dal risultato all'originale
 - il 99% dei punti sta entro la tolleranza, e nessuno oltre 4 volte tanto;
 - la mesh resta chiusa e manifold, senza nuove facce incrociate, con le stesse componenti e gli stessi fori passanti.
 
+Dove la riduzione crea un difetto, per esempio tra due pareti quasi a contatto o su una briciola minuscola, la superficie resta densa solo in quel punto e il resto si riduce lo stesso. L'elenco dei tentativi indica quante sono queste zone protette.
 Se nessun tentativo è buono, il file resta con tutte le facce e il programma lo segnala.
-Spesso il limite non è lo scostamento ma il dettaglio più piccolo: una briciola staccata o un foro stretto che sparirebbe. In quel caso lo scostamento finale è molto più basso della tolleranza.
 
 Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indicato anche lo scostamento totale, voxel compreso.
 

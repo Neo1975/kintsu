@@ -241,7 +241,8 @@ def remesh(settings: Settings, session: Session, mesh, before: dict, source, ori
 
 def show_trial(trial: dict) -> None:
     outcome = f"scartato: {trial['rejected']}" if trial["rejected"] else "va bene"
-    print(f"  {trial['triangles']:>9} facce  99% entro {trial['p99_mm']:.4f} mm, massimo {trial['max_mm']:.3f}  {outcome}", flush=True)
+    spots = f", {trial['protected_spots']} zone protette" if trial["protected_spots"] else ""
+    print(f"  {trial['triangles']:>9} facce  99% entro {trial['p99_mm']:.4f} mm, massimo {trial['max_mm']:.3f}  {outcome}{spots}", flush=True)
 
 
 def lighten(settings: Settings, session: Session, mesh, info: dict, repaired=None) -> tuple:
@@ -261,7 +262,9 @@ def lighten(settings: Settings, session: Session, mesh, info: dict, repaired=Non
         "deviation": deviation, "trials": trials,
     }
     if light is None:
-        if trials:
+        if trials and settings.faces:
+            session.warn(f"{settings.faces} facce sono troppo poche per conservare la forma: il file resta con tutte le facce. Prova un numero più alto.")
+        elif trials:
             session.warn("nessuna riduzione rispetta la tolleranza e conserva la forma: il file resta con tutte le facce.")
         else:
             print("  la mesh è già leggera: resta com'è")

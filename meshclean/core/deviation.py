@@ -54,17 +54,22 @@ class Reference:
                 self.points = self.points[~covered]
 
     def compare(self, mesh: trimesh.Trimesh) -> dict:
+        return self.locate(mesh, np.inf)[0]
+
+    def locate(self, mesh: trimesh.Trimesh, limit_mm: float) -> tuple[dict, np.ndarray]:
+        """Scostamento, e i punti che superano limit_mm."""
         vertices, faces = as_arrays(mesh)
         points, _ = sample(vertices, faces)
         there = distances(self.points, vertices, faces, build_tree(vertices, faces))
         back = distances(points, self.vertices, self.faces, self.tree)
-        far = self.points[there.argmax()] if there.max() >= back.max() else points[back.argmax()]
+        top = self.points[there.argmax()] if there.max() >= back.max() else points[back.argmax()]
         percentiles = [float(np.percentile(values, 99)) for values in (there, back)]
-        return {
+        deviation = {
             "p99_mm": max(percentiles),
             "original_to_result_p99_mm": percentiles[0],
             "result_to_original_p99_mm": percentiles[1],
             "mean_mm": float(max(there.mean(), back.mean())),
             "max_mm": float(max(there.max(), back.max())),
-            "max_at_mm": far.tolist(),
+            "max_at_mm": top.tolist(),
         }
+        return deviation, np.concatenate([self.points[there > limit_mm], points[back > limit_mm]])
