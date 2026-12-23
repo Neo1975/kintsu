@@ -28,6 +28,8 @@ MAX_CAP_TRIALS = 12
 MAX_CAP_SIDES = 600
 MIN_CAP_SHAPE = 1e-4
 CAP_SHAPE_WEIGHT = 0.02
+# Oltre questo numero di facce difettose lo scioglimento locale non è adatto.
+MAX_UNTANGLED = 5_000
 # Anelli di facce attorno a un incrocio che si possono spostare, un tentativo per ogni valore.
 UNTANGLE_RINGS = (1, 2, 4)
 SMOOTH_STEPS = 24
@@ -109,7 +111,7 @@ def relax(vertices: np.ndarray, faces: np.ndarray, bad: np.ndarray, rings: int, 
     return None
 
 
-def untangle(mesh: trimesh.Trimesh, crossed: np.ndarray, degenerate: np.ndarray) -> tuple[trimesh.Trimesh, dict]:
+def untangle(mesh: trimesh.Trimesh, crossed: np.ndarray, degenerate: np.ndarray, max_shift_mm: float = MAX_SHIFT_MM) -> tuple[trimesh.Trimesh, dict]:
     """Scioglie facce incrociate, facce ad area nulla e vertici strozzati, spostando pochi vertici."""
     vertices, faces = as_arrays(mesh)
     vertices, faces, pinches = split_pinches(vertices, faces)
@@ -138,7 +140,7 @@ def untangle(mesh: trimesh.Trimesh, crossed: np.ndarray, degenerate: np.ndarray)
                 alone = np.isin(zone, np.setdiff1d(bad, group), invert=True)
 
                 def clean(points):
-                    if np.linalg.norm(points - vertices[used], axis=1).max() > MAX_SHIFT_MM:
+                    if np.linalg.norm(points - vertices[used], axis=1).max() > max_shift_mm:
                         return False
                     # Le altre facce difettose della zona si sistemano al loro turno.
                     cross = cross_products(points, local[members])

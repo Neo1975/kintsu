@@ -9,7 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
-from meshclean.core import diagnose, io, repair, report, voxel
+from meshclean.core import decimate, diagnose, io, repair, report, voxel
+from meshclean.core.deviation import Reference
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.holes import match_holes
 from meshclean.review import data
@@ -22,10 +23,13 @@ DEFAULT_VOXEL_MM = 0.2
 MAX_TRIANGLES = 10_000_000
 # Spessore minimo stampabile in mm: punti di partenza, da tarare sulla stampante.
 MIN_THICKNESS_MM = {"resin": 0.6, "filament": 1.0}
+# Scostamento ammesso in mm: punti di partenza, da tarare sulla stampa.
+TOLERANCE_MM = {
+    "resin": {"draft": 0.10, "standard": 0.05, "detailed": 0.02},
+    "filament": {"draft": 0.30, "standard": 0.15, "detailed": 0.10},
+}
 # Quota di facce incrociate che si può lasciare: gli slicer le uniscono. Da tarare.
 MAX_CROSSED_RATIO = 1e-4
-# Oltre questo numero di facce difettose lo scioglimento locale non è adatto.
-MAX_UNTANGLED = 5_000
 # Dopo una passata qualche foro può richiedere una nuova misura.
 MAX_REPAIR_PASSES = 3
 SAME_HOLE_MM = 0.05
@@ -44,10 +48,19 @@ class Settings:
     up: str
     diagnose_only: bool
     review: bool
+    # Con un valore predefinito: mancano nelle cartelle di revisione create prima della decimazione.
+    quality: str = "standard"
+    tolerance: float | None = None
+    faces: int | None = None
+    decimate: bool = True
 
     @property
     def stem(self) -> str:
         return Path(self.input).stem
+
+    @property
+    def tolerance_mm(self) -> float:
+        return self.tolerance or TOLERANCE_MM[self.process][self.quality]
 
     def path(self, suffix: str) -> Path:
         return Path(self.output) / f"{self.stem}_{suffix}"
@@ -65,6 +78,7 @@ class Session:
             "parameters": {
                 "size_mm": settings.size, "process": settings.process, "hole_limit_mm": settings.hole_limit,
                 "diagnose_only": settings.diagnose_only,
+                "tolerance_mm": settings.tolerance_mm, "faces": settings.faces, "decimate": settings.decimate,
             },
             "warnings": self.warnings,
             "times_s": self.times,
@@ -96,7 +110,7 @@ def inspect(settings: Settings, session: Session) -> tuple:
     bad = len(before["crossed_faces"]) + len(before["flat_faces"])
     # Si fa prima di misurare i fori: gli incroci ne falsano l'elenco.
     if before["through_holes"] is not None and bad + before["pinched_vertices"]:
-        few = bad <= MAX_UNTANGLED
+        few = bad <= repair.MAX_UNTANGLED
         faces = [before[key] if few else before[key][:0] for key in ("crossed_faces", "flat_faces")]
         mesh, before["untangled"] = session.timed("incroci", repair.untangle, mesh, *faces)
         if not few:  # solo i vertici strozzati: per il resto serve il voxel
@@ -225,6 +239,49 @@ def remesh(settings: Settings, session: Session, mesh, before: dict, source, ori
     return result, after
 
 
+def show_trial(trial: dict) -> None:
+    outcome = f"scartato: {trial['rejected']}" if trial["rejected"] else "va bene"
+    print(f"  {trial['triangles']:>9} facce  99% entro {trial['p99_mm']:.4f} mm, massimo {trial['max_mm']:.3f}  {outcome}", flush=True)
+
+
+def lighten(settings: Settings, session: Session, mesh, info: dict, repaired=None) -> tuple:
+    """Riduce le facce entro la tolleranza. repaired è la mesh entrata nel voxel remesh, se è servito.
+
+    Il confronto è con la mesh riparata: fuori dalle zone ricostruite, da escludere, è quella originale.
+    """
+    tolerance = settings.tolerance_mm
+    goal = f"a {settings.faces} facce" if settings.faces else f"entro {tolerance:g} mm"
+    print(f"\nDecimazione {goal}...", flush=True)
+    reference = session.timed("riferimento", Reference, mesh)
+    light, checks, deviation, trials = session.timed(
+        "decimazione", decimate.decimate, mesh, info, reference, tolerance, settings.faces, show_trial
+    )
+    session.report["decimation"] = metrics = {
+        "tolerance_mm": tolerance, "triangles_before": len(mesh.faces), "triangles_after": len(mesh.faces if light is None else light.faces),
+        "deviation": deviation, "trials": trials,
+    }
+    if light is None:
+        if trials:
+            session.warn("nessuna riduzione rispetta la tolleranza e conserva la forma: il file resta con tutte le facce.")
+        else:
+            print("  la mesh è già leggera: resta com'è")
+    else:
+        # Fori, gusci e spessori restano quelli misurati sulla mesh densa: il loro numero è stato ricontrollato.
+        info = {**info, **checks}
+        if "defects" in info:
+            diagnose.set_verdict(info)
+        print(f"  tengo {len(light.faces)} facce su {len(mesh.faces)}")
+        if deviation["p99_mm"] > tolerance:
+            session.warn(f"con {len(light.faces)} facce lo scostamento è {deviation['p99_mm']:.3f} mm, oltre la tolleranza di {tolerance:g} mm.")
+    if repaired is not None:
+        total = session.timed("scostamento totale", lambda: Reference(repaired, only_outside=True).compare(mesh if light is None else light))
+        metrics["deviation_from_original"] = total
+        print(f"  dall'originale, voxel compreso: 99% entro {total['p99_mm']:.3f} mm, massimo {total['max_mm']:.2f}")
+        if total["p99_mm"] > tolerance:
+            session.warn(f"lo scostamento dall'originale è {total['p99_mm']:.3f} mm, oltre la tolleranza di {tolerance:g} mm: per ridurlo serve un voxel più piccolo.")
+    return (mesh if light is None else light), info
+
+
 def build(settings: Settings, session: Session, mesh, before: dict) -> tuple:
     """Dalla diagnosi all'STL. Restituisce mesh, controlli e titolo della vista."""
     result, after = mesh, before
@@ -234,14 +291,19 @@ def build(settings: Settings, session: Session, mesh, before: dict) -> tuple:
     if settings.voxel or reasons:
         if not settings.voxel:
             print(f"\nServe il voxel remesh: {'; '.join(reasons)}.")
-        result, after = remesh(settings, session, result, after, mesh, before)
+        repaired = result
+        result, after = remesh(settings, session, repaired, after, mesh, before)
         name, title = "voxel", "Dopo il voxel"
+        if settings.decimate:
+            result, after = lighten(settings, session, result, after, repaired)
     else:
         name, title = "repaired", "Dopo la riparazione"
+        print("\nIl voxel remesh non serve: la superficie resta quella originale, tranne nelle zone riparate.")
+        if settings.decimate:
+            result, after = lighten(settings, session, result, after)
         show_topology("Risultato", after)
         print(f"  facce incrociate       {after['self_intersecting_faces']}")
         show_holes(after)
-        print("\nIl voxel remesh non serve: fuori dalle zone riparate la superficie è quella originale.")
         if after["self_intersecting_faces"]:
             session.warn(f"restano {after['self_intersecting_faces']} facce incrociate: di solito lo slicer le unisce, controlla l'anteprima.")
         for warning in hole_warnings(after):

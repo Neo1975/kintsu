@@ -1,0 +1,134 @@
+"""Prove della decimazione e della misura dello scostamento."""
+
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import trimesh
+from trimesh.creation import box, icosphere
+
+from meshclean.cli.main import main
+from meshclean.core import diagnose, repair
+from meshclean.core.decimate import MAX_RATIO, decimate, drop_flaps
+from meshclean.core.deviation import Reference
+
+from .shapes import ball_with_handles, drilled_plate
+from .test_repair import cracked_block
+
+
+class DeviationTest(unittest.TestCase):
+    def test_known_distance(self):
+        found = Reference(icosphere(6, 10)).compare(icosphere(6, 10.1))
+        self.assertAlmostEqual(found["p99_mm"], 0.1, delta=0.003)
+        self.assertAlmostEqual(found["max_mm"], 0.1, delta=0.003)
+
+    def test_both_directions(self):
+        ball, extra = icosphere(5, 10), icosphere(3, 1)
+        extra.apply_translation([15, 0, 0])
+        both = trimesh.util.concatenate([ball, extra])
+        added, lost = Reference(ball).compare(both), Reference(both).compare(ball)
+        for found in (added, lost):
+            self.assertAlmostEqual(found["max_mm"], 6, delta=0.05)
+            self.assertGreater(found["max_at_mm"][0], 15)
+        self.assertLess(added["original_to_result_p99_mm"], 1e-6)
+        self.assertLess(lost["result_to_original_p99_mm"], 1e-6)
+
+    def test_covered_walls_are_left_out(self):
+        both = trimesh.util.concatenate([icosphere(5, 10), icosphere(4, 5)])
+        self.assertGreater(Reference(both).compare(icosphere(5, 10))["max_mm"], 4)
+        self.assertLess(Reference(both, only_outside=True).compare(icosphere(5, 10))["max_mm"], 1e-3)
+
+
+class DecimateTest(unittest.TestCase):
+    def reduce(self, mesh, tolerance, faces=None):
+        wanted = diagnose.topology(mesh)
+        reference = Reference(mesh)
+        light, info, deviation, trials = decimate(mesh, wanted, reference, tolerance, faces)
+        self.assertIsNotNone(light)
+        fresh = diagnose.topology(trimesh.Trimesh(light.vertices, light.faces, process=False))
+        self.assertTrue(fresh["closed"])
+        self.assertEqual(fresh["non_manifold_edges"], 0)
+        self.assertEqual((fresh["components"], fresh["through_holes"]), (wanted["components"], wanted["through_holes"]))
+        self.assertEqual(info["self_intersecting_faces"], 0)
+        if not faces:
+            self.assertLessEqual(reference.compare(light)["p99_mm"], tolerance)
+            self.assertLessEqual(deviation["max_mm"], MAX_RATIO * tolerance)
+        return light, trials
+
+    def test_tolerance_decides_the_faces(self):
+        ball = icosphere(6, 10)
+        coarse, _ = self.reduce(ball, 0.1)
+        fine, trials = self.reduce(ball, 0.02)
+        self.assertLess(len(coarse.faces) * 3, len(fine.faces))
+        # Il minimo è cercato davvero: poco sotto, la tolleranza non regge più.
+        self.assertTrue(any(trial["rejected"] and trial["target"] * 1.12 > len(fine.faces) for trial in trials))
+
+    def test_flat_faces_cost_nothing(self):
+        cube = box((10, 10, 10))
+        for _ in range(5):
+            cube = cube.subdivide()
+        light, _ = self.reduce(cube, 0.01)
+        self.assertLess(len(light.faces), 250)
+        self.assertAlmostEqual(light.volume, 1000, delta=0.01)
+
+    def test_through_holes_survive(self):
+        self.reduce(ball_with_handles(), 0.05)
+        self.reduce(drilled_plate([(-8, 2, 0.8), (3, 0, 4)]), 0.02)
+
+    def test_tiny_crumbs_survive(self):
+        mesh = cracked_block(1)
+        found = diagnose.inspect(mesh, 0.6)
+        mesh, _ = repair.untangle(mesh, found["crossed_faces"], found["flat_faces"])
+        self.reduce(mesh, 0.05, 50_000)
+
+    def test_fixed_number_of_faces(self):
+        light, trials = self.reduce(icosphere(5, 10), 0.05, 1000)
+        self.assertEqual((len(light.faces), len(trials)), (1000, 1))
+
+    def test_flaps_are_dropped(self):
+        faces = np.array([[0, 1, 2], [3, 4, 5], [2, 1, 0], [5, 6, 7]])
+        self.assertEqual(drop_flaps(faces).tolist(), [[3, 4, 5], [5, 6, 7]])
+
+
+class DecimateCommandTest(unittest.TestCase):
+    def run_cli(self, *options):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "prova.stl"
+            ball_with_handles().export(source)
+            text = io.StringIO()
+            with contextlib.redirect_stdout(text):
+                self.assertEqual(main([str(source), "--size", "22", "-o", folder, *options]), 0)
+            report = json.loads((Path(folder) / "prova_report.json").read_text(encoding="utf-8"))
+            written = trimesh.load_mesh(report["output"])
+        self.assertTrue(written.is_watertight)
+        self.assertEqual(len(written.faces), report["result"]["triangles"])
+        return report, text.getvalue()
+
+    def test_quality_changes_the_result(self):
+        draft, _ = self.run_cli("--quality", "draft")
+        standard, _ = self.run_cli()
+        self.assertEqual((draft["decimation"]["tolerance_mm"], standard["decimation"]["tolerance_mm"]), (0.1, 0.05))
+        self.assertLess(draft["result"]["triangles"], standard["result"]["triangles"])
+        self.assertTrue(standard["result"]["healthy"])
+
+    def test_no_decimate(self):
+        report, _ = self.run_cli("--no-decimate")
+        self.assertNotIn("decimation", report)
+        self.assertGreater(report["result"]["triangles"], 50_000)
+
+    def test_fixed_faces_warn_beyond_tolerance(self):
+        report, _ = self.run_cli("--faces", "300")
+        self.assertEqual(report["result"]["triangles"], 300)
+        self.assertTrue(any("oltre la tolleranza" in text for text in report["warnings"]))
+
+    def test_voxel_reports_the_total(self):
+        report, _ = self.run_cli("--voxel", "0.3")
+        self.assertLess(report["decimation"]["deviation_from_original"]["p99_mm"], 0.3)
+
+
+if __name__ == "__main__":
+    unittest.main()

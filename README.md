@@ -2,8 +2,8 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M2 più la riparazione dei singoli difetti, anticipata da M5.** Legge la mesh, la pulisce, ne fa la diagnosi, scioglie gli incroci, chiude i fori passanti scelti e scrive un STL in mm e un rapporto JSON. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
-Non chiude ancora i buchi delle mesh aperte, non riduce le facce e non sceglie da solo il lato del voxel.
+**Stato: fase M3, più la riparazione dei singoli difetti anticipata da M5.** Legge la mesh, la pulisce, ne fa la diagnosi, scioglie gli incroci, chiude i fori passanti scelti, riduce le facce entro una tolleranza e scrive un STL in mm e un rapporto JSON. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
+Non chiude ancora i buchi delle mesh aperte e non sceglie da solo il lato del voxel.
 
 ## Installazione su Windows 11
 
@@ -33,10 +33,10 @@ Non chiude ancora i buchi delle mesh aperte, non riduce le facce e non sceglie d
    python -m unittest
    ```
 
-Se avevi già l'ambiente della fase M0, dopo aver aggiornato i file bastano le librerie nuove:
+Se avevi già l'ambiente di una fase precedente, dopo aver aggiornato i file bastano le librerie nuove:
 
 ```bat
-python -m pip install libigl==2.6.3 pillow==13.0.0
+python -m pip install libigl==2.6.3 pillow==13.0.0 fast-simplification==0.2.0
 ```
 
 Su Mac Intel e Linux: [Miniforge](https://github.com/conda-forge/miniforge) per il proprio sistema, poi i passi 4-6 da terminale.
@@ -69,6 +69,10 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--diagnose` | solo diagnosi e rapporto |
 | `--review` | alla fine apre la pagina di revisione nel browser |
 | `--process` | `resin` (predefinito) o `filament`: spessore minimo segnalato, 0,6 o 1,0 mm |
+| `--quality` | `draft`, `standard` (predefinito) o `detailed`: quanto può scostarsi la superficie quando si riducono le facce |
+| `--tolerance` | lo scostamento ammesso in mm, al posto di `--quality` |
+| `--faces` | numero di facce finale, al posto della tolleranza |
+| `--no-decimate` | non riduce le facce |
 | `--hole-limit` | i fori passanti fino a questo diametro in mm sono difetti. Predefinito 1 |
 | `--up` | asse verso l'alto nel file, `y` o `z`. Predefinito: `y` per GLB, glTF e OBJ, `z` per STL e PLY |
 | `--voxel` | esegue comunque il voxel remesh, con questo lato in mm. Senza, si usa solo se serve: a 0,2 mm, ingrandito da solo se servirebbero più di 10 milioni di triangoli |
@@ -101,10 +105,30 @@ Tutto resta sul computer: la pagina è servita da un indirizzo locale e non usa 
 - **Incroci, facce ad area nulla e vertici strozzati**: si spostano pochi vertici attorno al difetto, al massimo di 0,1 mm. Si fa prima di misurare i fori, perché gli incroci ne falsano l'elenco.
 - **Fori passanti da chiudere**: il tunnel viene riempito e tappato alle due bocche. Se la bocca è troppo larga o troppo lontana, il tappo sta più all'interno e fuori resta una fossetta.
 - **Gusci tutti dentro il solido**: vengono tolti, senza cambiare la forma esterna.
-- Fuori da queste zone la superficie resta identica.
+- Fuori da queste zone la superficie resta identica, fino alla decimazione.
 - Se una riparazione creerebbe un nuovo difetto, il punto resta com'era e viene segnalato: per questo da solo non fa partire il voxel remesh.
 
 Il voxel remesh parte da solo se la mesh è aperta, ha spigoli non-manifold o gusci senza un dentro e un fuori, oppure se resta incrociato più dello 0,01% delle facce.
+
+## Decimazione
+
+Alla fine le facce vengono ridotte al minimo che rispetta la tolleranza:
+
+| Qualità | Resina | Filamento |
+| --- | --- | --- |
+| `draft` | 0,10 mm | 0,30 mm |
+| `standard` | 0,05 mm | 0,15 mm |
+| `detailed` | 0,02 mm | 0,10 mm |
+
+Lo scostamento si misura su 200.000 punti per verso, dal risultato all'originale e viceversa. Un tentativo è buono se:
+
+- il 99% dei punti sta entro la tolleranza, e nessuno oltre 4 volte tanto;
+- la mesh resta chiusa e manifold, senza nuove facce incrociate, con le stesse componenti e gli stessi fori passanti.
+
+Se nessun tentativo è buono, il file resta con tutte le facce e il programma lo segnala.
+Spesso il limite non è lo scostamento ma il dettaglio più piccolo: una briciola staccata o un foro stretto che sparirebbe. In quel caso lo scostamento finale è molto più basso della tolleranza.
+
+Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indicato anche lo scostamento totale, voxel compreso.
 
 ## Come leggere la diagnosi
 
@@ -134,14 +158,13 @@ La mesh è «chiusa e sana» se non ha buchi, spigoli non-manifold, facce incroc
 ## Limiti noti
 
 - **Mesh aperte.** Passano sempre dal voxel remesh. Un buco piccolo (lato fino a circa 4 voxel, misurato su una sfera) si chiude da solo. Con uno più grande la superficie sparisce: il programma si ferma con un errore e non scrive nulla. Se la mesh ha più parti e ne sparisce solo una, lo segnala il numero di componenti.
-- **File pesanti.** Le facce non sono ancora ridotte: a voxel 0,2 mm un modello grande arriva a centinaia di MB. Per una prova rapida usa `--voxel 0.4`.
 - **Memoria.** Circa 4 GB per 7 milioni di triangoli in uscita.
 
 ## Problemi di installazione
 
 - `conda` non riconosciuto: stai usando PowerShell o il Prompt normale invece di Miniforge Prompt.
 - `ModuleNotFoundError: openvdb`: manca `conda activate meshclean`.
-- `ModuleNotFoundError: igl`: mancano le librerie della fase M1, vedi sopra.
+- `ModuleNotFoundError: igl` o `fast_simplification`: mancano le librerie delle fasi successive alla prima, vedi sopra.
 - Per ricominciare da capo: `conda env remove -n meshclean`, poi di nuovo il passo 4.
 
 ## Componenti di altri

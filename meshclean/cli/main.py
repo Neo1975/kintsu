@@ -9,7 +9,7 @@ from meshclean.core import io
 from meshclean.core.errors import MeshcleanError
 from meshclean.review.server import open_review
 
-from .job import DEFAULT_VOXEL_MM, MIN_THICKNESS_MM, Settings, process, rebuild
+from .job import DEFAULT_VOXEL_MM, MIN_THICKNESS_MM, TOLERANCE_MM, Settings, process, rebuild
 
 # Un foro passante fino a questo diametro è un difetto.
 HOLE_LIMIT_MM = 1.0
@@ -25,6 +25,12 @@ def positive_mm(text: str) -> float:
     return value
 
 
+def face_count(text: str) -> int:
+    if not (text.isascii() and text.isdigit() and int(text) >= 4):
+        raise argparse.ArgumentTypeError(f"serve un numero intero di facce, almeno 4, non '{text}'")
+    return int(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshclean", description="Diagnosi e riparazione di una mesh, fino all'STL.")
     parser.add_argument("input", type=Path, help="file GLB, glTF, OBJ, STL o PLY, oppure una cartella _review da riaprire")
@@ -35,6 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--up", choices=["y", "z"], help="asse verso l'alto nel file (predefinito: y per GLB e OBJ, z per STL e PLY)")
     parser.add_argument("--hole-limit", type=positive_mm, default=HOLE_LIMIT_MM, metavar="MM", help=f"i fori passanti fino a questo diametro sono difetti (predefinito {HOLE_LIMIT_MM:g})")
     parser.add_argument("--voxel", type=positive_mm, metavar="MM", help=f"esegue comunque il voxel remesh, con questo lato. Senza, si usa solo se serve, a {DEFAULT_VOXEL_MM}")
+    amount = parser.add_mutually_exclusive_group()
+    amount.add_argument("--quality", choices=list(TOLERANCE_MM["resin"]), default="standard", help="bozza, standard o dettagliato: quanto può scostarsi la superficie quando si riducono le facce (predefinito: standard)")
+    amount.add_argument("--tolerance", type=positive_mm, metavar="MM", help="scostamento ammesso, al posto di --quality")
+    amount.add_argument("--faces", type=face_count, metavar="N", help="numero di facce finale, al posto della tolleranza")
+    amount.add_argument("--no-decimate", action="store_true", help="non riduce le facce")
     parser.add_argument("-o", "--output", type=Path, default=Path("out"), metavar="CARTELLA", help="cartella di uscita (predefinita: out)")
     return parser
 
@@ -52,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
                 input=str(args.input.resolve()), output=str(args.output), size=args.size, process=args.process,
                 hole_limit=args.hole_limit, voxel=args.voxel, up=args.up or io.UP_AXIS.get(args.input.suffix.lower(), "y"),
                 diagnose_only=args.diagnose, review=args.review,
+                quality=args.quality, tolerance=args.tolerance, faces=args.faces, decimate=not args.no_decimate,
             )
             if folder := process(settings):
                 open_review(folder, rebuild)
