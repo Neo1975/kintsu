@@ -1,0 +1,15 @@
+# Ambiente di meshclean, uguale su Windows, Mac Intel e Linux.
+# Creazione:      conda env create -f environment.yml
+# Aggiornamento:  conda env update -f environment.yml --prune
+name: meshclean
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - openvdb=14.0.0
+  - numpy=2.5.5
+  - scipy=1.18.1
+  - pip
+  - pip:
+      - trimesh==5.2.6
