@@ -16,6 +16,9 @@ DEFAULT_VOXEL_MM = 0.2
 MAX_TRIANGLES = 10_000_000
 # Spessore minimo stampabile in mm: punti di partenza, da tarare sulla stampante.
 MIN_THICKNESS_MM = {"resin": 0.6, "filament": 1.0}
+# Un foro passante fino a questo diametro è un difetto.
+HOLE_LIMIT_MM = 1.0
+MAX_SHOWN_WIDE_HOLES = 10
 
 
 def positive_mm(text: str) -> float:
@@ -35,6 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--process", choices=list(MIN_THICKNESS_MM), default="resin", help="resina o filamento (predefinito: resin)")
     parser.add_argument("--diagnose", action="store_true", help="solo diagnosi e rapporto, senza voxel né STL")
     parser.add_argument("--up", choices=["y", "z"], help="asse verso l'alto nel file (predefinito: y per GLB e OBJ, z per STL e PLY)")
+    parser.add_argument("--hole-limit", type=positive_mm, default=HOLE_LIMIT_MM, metavar="MM", help=f"i fori passanti fino a questo diametro sono difetti (predefinito {HOLE_LIMIT_MM:g})")
     parser.add_argument("--voxel", type=positive_mm, metavar="MM", help=f"lato del voxel (predefinito {DEFAULT_VOXEL_MM})")
     parser.add_argument("-o", "--output", type=Path, default=Path("out"), metavar="CARTELLA", help="cartella di uscita (predefinita: out)")
     return parser
@@ -60,6 +64,19 @@ def show_topology(title: str, info: dict) -> None:
     print(f"  fori passanti          {'non calcolabili' if through is None else through}")
 
 
+def show_holes(info: dict) -> None:
+    listed = info["through_hole_list"]
+    if listed:
+        print(f"\nFori passanti: {info['small_through_holes']} fino a {info['through_hole_limit_mm']:g} mm, {len(listed) - info['small_through_holes']} più larghi")
+        print("  diametro  larghezza  posizione (mm)")
+        shown = info["small_through_holes"] + MAX_SHOWN_WIDE_HOLES
+        for hole in listed[:shown]:
+            mark = "  difetto" if hole["small"] else ""
+            print(f"  {hole['diameter_mm']:8.2f}  {hole['width_mm']:9.2f}  {point(hole['center_mm'])}{mark}")
+        if len(listed) > shown:
+            print(f"  ... altri {len(listed) - shown} più larghi, nel rapporto")
+
+
 def show_diagnosis(info: dict, cleaning: dict) -> None:
     show_topology("Originale", info)
     print(f"  cavità interne         {info['cavities']}")
@@ -72,6 +89,7 @@ def show_diagnosis(info: dict, cleaning: dict) -> None:
         print(f"  sotto {thickness['limit_mm']:.1f} mm           {thickness['thin_area_ratio']:.2%} della superficie")
     for hole in info["largest_holes"][:3]:
         print(f"  buco                   perimetro {hole['perimeter_mm']:.2f} mm in {point(hole['center_mm'])}")
+    show_holes(info)
     print("\nPulizia iniziale")
     print(f"  vertici saldati        {cleaning['vertices_before_weld']} -> {cleaning['vertices_after_weld']}")
     print(f"  facce eliminate        {cleaning['collapsed_faces_removed']} collassate, {cleaning['duplicate_faces_removed']} doppie")
@@ -84,8 +102,17 @@ def show_diagnosis(info: dict, cleaning: dict) -> None:
             print(f"  - {defect}")
 
 
-def diagnosis_warnings(info: dict) -> list[str]:
+def hole_warnings(info: dict) -> list[str]:
     warnings = []
+    if info["unmeasured_through_holes"]:
+        warnings.append(f"{info['unmeasured_through_holes']} fori passanti non sono stati misurati: l'elenco è incompleto.")
+    if not info["through_holes_reliable"]:
+        warnings.append("l'elenco dei fori passanti può contenere errori, perché la superficie attraversa sé stessa.")
+    return warnings
+
+
+def diagnosis_warnings(info: dict) -> list[str]:
+    warnings = hole_warnings(info)
     if not info["closed"]:
         warnings.append(
             "l'originale è aperto: le parti aperte possono sparire o deformarsi nel voxel remesh. "
@@ -111,7 +138,7 @@ class Session:
         self.report = {
             "input": str(args.input.resolve()),
             "system": platform.platform(),
-            "parameters": {"size_mm": args.size, "process": args.process, "diagnose_only": args.diagnose},
+            "parameters": {"size_mm": args.size, "process": args.process, "hole_limit_mm": args.hole_limit, "diagnose_only": args.diagnose},
             "warnings": self.warnings,
             "times_s": self.times,
         }
@@ -140,9 +167,11 @@ def remesh(args: argparse.Namespace, session: Session, mesh, before: dict) -> No
     print(f"\nVoxel remesh a {size:.3f} mm...", flush=True)
     result, metrics = session.timed("voxel remesh", voxel.voxel_remesh, mesh, size)
     after = session.timed("controllo finale", diagnose.topology, result)
+    after.update(session.timed("fori del risultato", diagnose.through_holes, result, after, args.hole_limit))
     session.report.update(voxel=metrics, result=after)
     show_topology("Risultato", after)
     print(f"  granelli rimossi       {metrics['specks_removed']}")
+    show_holes(after)
 
     if not after["closed"]:
         session.warn("il risultato non è chiuso.")
@@ -155,6 +184,10 @@ def remesh(args: argparse.Namespace, session: Session, mesh, before: dict) -> No
         )
     if None not in (before["through_holes"], after["through_holes"]) and before["through_holes"] != after["through_holes"]:
         session.warn(f"i fori passanti passano da {before['through_holes']} a {after['through_holes']}.")
+    if after["small_through_holes"]:
+        session.warn(f"restano {after['small_through_holes']} fori fino a {args.hole_limit:g} mm: la riparazione arriva nelle fasi successive.")
+    for warning in hole_warnings(after):
+        session.warn(warning)
 
     path = args.output / f"{args.input.stem}_voxel.stl"
     session.timed("scrittura", io.save_stl, result, path)
@@ -168,7 +201,7 @@ def run(args: argparse.Namespace) -> None:
     raw = session.timed("lettura", io.load, args.input)
     mesh, cleaning = session.timed("normalizzazione", io.normalize, raw, args.size, up)
     del raw
-    before = session.timed("diagnosi", diagnose.diagnose, mesh, MIN_THICKNESS_MM[args.process])
+    before = session.timed("diagnosi", diagnose.diagnose, mesh, MIN_THICKNESS_MM[args.process], args.hole_limit)
     session.report.update(normalization=cleaning, diagnosis=before)
     show_diagnosis(before, cleaning)
     for warning in diagnosis_warnings(before):

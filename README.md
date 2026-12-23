@@ -2,7 +2,7 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M1.** Legge la mesh, la pulisce, ne fa la diagnosi, la ricostruisce con un voxel remesh e scrive un STL in mm e un rapporto JSON.
+**Stato: fase M2, primo passo (misura dei fori passanti).** Legge la mesh, la pulisce, ne fa la diagnosi, la ricostruisce con un voxel remesh e scrive un STL in mm e un rapporto JSON.
 Non sceglie ancora i parametri da solo, non ripara i buchi e non riduce le facce. Il voxel remesh viene eseguito sempre, anche quando la diagnosi dice che non serve.
 
 ## Installazione su Windows 11
@@ -62,6 +62,7 @@ I risultati sono `out\drago_report.json` e `out\drago_voxel.stl`. L'originale no
 | `--size` | lato maggiore del modello finito, in mm. Obbligatoria |
 | `--diagnose` | solo diagnosi e rapporto |
 | `--process` | `resin` (predefinito) o `filament`: spessore minimo segnalato, 0,6 o 1,0 mm |
+| `--hole-limit` | i fori passanti fino a questo diametro in mm sono difetti. Predefinito 1 |
 | `--up` | asse verso l'alto nel file, `y` o `z`. Predefinito: `y` per GLB, glTF e OBJ, `z` per STL e PLY |
 | `--voxel` | lato del voxel in mm. Predefinito 0,2, ingrandito da solo se servirebbero più di 10 milioni di triangoli |
 | `-o` | cartella di uscita. Predefinita: `out` |
@@ -73,14 +74,22 @@ I risultati sono `out\drago_report.json` e `out\drago_voxel.stl`. L'originale no
 | buchi | anelli di bordo. Zero vuol dire mesh chiusa |
 | spigoli non-manifold | spigoli con più di due facce |
 | vertici strozzati | due punte di superficie che si toccano in un solo vertice. Non rendono la mesh «da riparare» |
-| fori passanti | come il buco di una ciambella, non sono difetti |
+| fori passanti | come il buco di una ciambella, contati uno per uno. Fino a 1 mm di diametro sono difetti, quelli più larghi possono essere voluti |
 | cavità interne | vuoti chiusi nel solido, per esempio un modello già svuotato. Il voxel remesh li riempie |
 | gusci dentro il solido | superfici superflue dentro un altro solido |
 | facce incrociate | facce attraversate da altre. Quelle sovrapposte ed esattamente complanari non vengono viste |
 | spessore | stima su 200.000 punti, lungo la normale interna. Punte e bordi affilati risultano sempre sottili |
 | facce degeneri | triangoli ad area quasi nulla. Vengono contati e non tolti, perché toglierli aprirebbe un buco |
 
-La mesh è «chiusa e sana» se non ha buchi, spigoli non-manifold, facce incrociate, gusci dentro il solido o superfici senza un dentro e un fuori.
+Di ogni foro passante si misura il punto più stretto:
+
+- **diametro**: quello del cerchio con lo stesso perimetro;
+- **larghezza**: il lato corto, utile per le fessure;
+- **posizione**: coordinate nel modello finito, con Z in alto e l'origine al centro della base.
+
+Se un ponte sottile di materiale unisce due parti, il foro è lo spazio che racchiude, anche se è largo. Le misure sopra i 38 mm circa possono essere stimate per eccesso.
+
+La mesh è «chiusa e sana» se non ha buchi, spigoli non-manifold, facce incrociate, gusci dentro il solido, fori passanti fino a 1 mm o superfici senza un dentro e un fuori.
 
 ## Limiti noti
 

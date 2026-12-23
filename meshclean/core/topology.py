@@ -48,10 +48,10 @@ def label_graph(pairs: np.ndarray, n: int) -> tuple[int, np.ndarray]:
     return connected_components(graph, directed=False)
 
 
-def count_fans(faces: np.ndarray, edges: Edges, n_vertices: int) -> np.ndarray:
-    """Per ogni vertice, i gruppi di facce unite da spigoli che lo toccano.
+def corner_fans(edges: Edges) -> tuple[int, np.ndarray]:
+    """Ventaglio di ogni angolo di faccia: le facce attorno a un vertice unite da spigoli.
 
-    Più di uno: il vertice è strozzato, cioè due punte di superficie si toccano solo lì.
+    Un vertice con più ventagli è strozzato, cioè due punte di superficie si toccano solo lì.
     """
     n = 3 * edges.n_faces  # un nodo per angolo: il mezzo spigolo h parte dall'angolo h
     same_edge = np.ones(n, dtype=bool)
@@ -63,7 +63,12 @@ def count_fans(faces: np.ndarray, edges: Edges, n_vertices: int) -> np.ndarray:
         return np.where(edges.forward[half] == at_low, half, (half + edges.n_faces) % n)
 
     pairs = np.concatenate([np.column_stack([corner(left, end), corner(right, end)]) for end in (True, False)])
-    count, labels = label_graph(pairs, n)
+    return label_graph(pairs, n)
+
+
+def count_fans(faces: np.ndarray, edges: Edges, n_vertices: int) -> np.ndarray:
+    """Numero di ventagli di ogni vertice."""
+    count, labels = corner_fans(edges)
     vertex = np.empty(count, dtype=np.int64)
     vertex[labels] = np.asarray(faces).T.ravel()
     return np.bincount(vertex, minlength=n_vertices)

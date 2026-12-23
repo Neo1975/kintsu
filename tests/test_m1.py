@@ -33,7 +33,7 @@ def examine(mesh, size=None, limit=0.6):
     """Normalizza alla dimensione che la mesh ha già, così le misure restano quelle note."""
     size = size or float(np.ptp(mesh.vertices, axis=0).max())
     result, cleaning = io.normalize(trimesh.Trimesh(mesh.vertices, mesh.faces, process=False), size, up="z")
-    return diagnose.diagnose(result, limit), cleaning, result
+    return diagnose.diagnose(result, limit, 1.0), cleaning, result
 
 
 class DiagnosisTest(unittest.TestCase):

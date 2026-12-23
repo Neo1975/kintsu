@@ -4,6 +4,7 @@ import igl
 import numpy as np
 import trimesh
 
+from .holes import measure_holes
 from .orient import count_shells
 from .topology import Edges, build_edges, count_fans, cross_products, label_graph
 
@@ -154,6 +155,21 @@ def thickness(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, tree
     }
 
 
+def through_holes(mesh: trimesh.Trimesh, info: dict, limit_mm: float) -> dict:
+    """Misura i fori passanti contati in info e segna quelli fino alla soglia."""
+    count = info["through_holes"] or 0
+    measured = measure_holes(*as_arrays(mesh), count)
+    for hole in measured["holes"]:
+        hole["small"] = hole["diameter_mm"] <= limit_mm
+    return {
+        "through_hole_limit_mm": limit_mm,
+        "unmeasured_through_holes": count - measured["located"],
+        "through_holes_reliable": measured["reliable"],
+        "small_through_holes": sum(hole["small"] for hole in measured["holes"]),
+        "through_hole_list": measured["holes"],
+    }
+
+
 def find_defects(info: dict) -> list[str]:
     """Motivi per cui la mesh non è "chiusa e sana". Elenco vuoto: il voxel remesh non serve."""
     checks = [
@@ -162,11 +178,12 @@ def find_defects(info: dict) -> list[str]:
         (info["non_orientable_shells"], "{} gusci senza un dentro e un fuori"),
         (info["self_intersecting_faces"], "{} facce che si intersecano"),
         (info["inner_shells"], "{} gusci dentro un altro solido"),
+        (info["small_through_holes"], f"{{}} fori passanti fino a {info['through_hole_limit_mm']:g} mm"),
     ]
     return [text.format(value) for value, text in checks if value]
 
 
-def diagnose(mesh: trimesh.Trimesh, min_thickness_mm: float) -> dict:
+def diagnose(mesh: trimesh.Trimesh, min_thickness_mm: float, hole_limit_mm: float) -> dict:
     """Diagnosi completa di una mesh normalizzata."""
     vertices, faces = as_arrays(mesh)
     edges = build_edges(faces, len(vertices))
@@ -180,6 +197,8 @@ def diagnose(mesh: trimesh.Trimesh, min_thickness_mm: float) -> dict:
     tree.init(vertices, faces)
     info.update(self_intersections(vertices, faces, edges, tree))
     info["thickness"] = thickness(vertices, faces, normals, tree, min_thickness_mm)
+    del tree
+    info.update(through_holes(mesh, info, hole_limit_mm))
     info["defects"] = find_defects(info)
     info["healthy"] = not info["defects"]
     return info
