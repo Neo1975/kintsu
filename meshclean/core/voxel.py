@@ -2,6 +2,8 @@
 
 import numpy as np
 import trimesh
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 from .errors import MeshcleanError
 
@@ -21,6 +23,31 @@ def estimate_triangles(area_mm2: float, voxel_mm: float) -> int:
 
 def voxel_for_triangles(area_mm2: float, triangles: int) -> float:
     return float(np.sqrt(2 * area_mm2 / triangles))
+
+
+def remove_specks(mesh: trimesh.Trimesh, voxel_mm: float) -> tuple[trimesh.Trimesh, int]:
+    """Toglie i granelli: componenti entro 2 voxel per lato, tranne la più grande.
+
+    Nascono da singoli nodi della griglia con il segno sbagliato, sia come frammenti
+    staccati sia come minuscole cavità. Un nodo isolato non può superare i 2 voxel.
+    """
+    vertices, faces = np.asarray(mesh.vertices), np.asarray(mesh.faces)
+    n = len(vertices)
+    rows, cols = faces[:, [0, 1]].ravel(), faces[:, [1, 2]].ravel()
+    graph = coo_matrix((np.ones(len(rows), dtype=np.int32), (rows, cols)), shape=(n, n))
+    count, labels = connected_components(graph, directed=False)
+    if count == 1:
+        return mesh, 0
+    low, high = np.full((count, 3), np.inf), np.full((count, 3), -np.inf)
+    np.minimum.at(low, labels, vertices)
+    np.maximum.at(high, labels, vertices)
+    extent = (high - low).max(axis=1)
+    keep = extent > 2 * voxel_mm
+    keep[np.argmax(extent)] = True
+    kept_vertices = keep[labels]
+    index = np.cumsum(kept_vertices) - 1
+    faces = index[faces[kept_vertices[faces[:, 0]]]]
+    return trimesh.Trimesh(vertices[kept_vertices], faces, process=False), int((~keep).sum())
 
 
 def voxel_remesh(mesh: trimesh.Trimesh, voxel_mm: float) -> tuple[trimesh.Trimesh, dict]:
@@ -53,5 +80,6 @@ def voxel_remesh(mesh: trimesh.Trimesh, voxel_mm: float) -> tuple[trimesh.Trimes
             "Il voxel remesh ha fatto sparire la superficie. Di solito significa che la mesh è aperta "
             "(vedi gli spigoli di bordo) oppure più sottile del voxel. Nessun file scritto."
         )
-    metrics = {"voxel_mm": voxel_mm, "active_voxels": int(grid.activeVoxelCount()), "quads": len(quads)}
+    result, specks = remove_specks(result, voxel_mm)
+    metrics = {"voxel_mm": voxel_mm, "specks_removed": specks, "active_voxels": int(grid.activeVoxelCount()), "quads": len(quads)}
     return result, metrics

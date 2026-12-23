@@ -10,7 +10,7 @@ import numpy as np
 import trimesh
 
 from meshclean.cli.main import main
-from meshclean.core import diagnose, io
+from meshclean.core import diagnose, io, voxel
 
 
 def split_vertices(mesh):
@@ -82,6 +82,18 @@ class PrototypeTest(unittest.TestCase):
         self.assert_solid(info)
         self.assertAlmostEqual(info["volume_mm3"], 30 * 20 * 20, delta=120)
         self.assertIn("da 2 a 1", text)
+
+    def test_specks_are_removed_but_small_parts_stay(self):
+        body = trimesh.creation.box((20, 20, 20))
+        cavity = trimesh.creation.box((0.5, 0.5, 0.5))
+        cavity.invert()
+        speck = trimesh.creation.box((0.5, 0.5, 0.5)).apply_translation([15, 0, 0])
+        part = trimesh.creation.box((2, 2, 2)).apply_translation([20, 0, 0])
+        mesh, removed = voxel.remove_specks(trimesh.util.concatenate([speck, body, cavity, part]), 0.5)
+        info = diagnose.check(mesh)
+        self.assertEqual(removed, 2)
+        self.assert_solid(info, components=2)
+        self.assertAlmostEqual(info["volume_mm3"], 8008, places=3)
 
     def test_open_mesh_fails_loudly(self):
         sphere = trimesh.creation.icosphere(3, 1)

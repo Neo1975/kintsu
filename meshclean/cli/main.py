@@ -77,9 +77,10 @@ def run(args: argparse.Namespace) -> None:
         print(f"\nATTENZIONE: {warning}")
     already_shown = len(warnings)
     print(f"\nVoxel remesh a {size:.3f} mm...", flush=True)
-    result, _ = timed("voxel remesh", voxel.voxel_remesh, mesh, size)
+    result, remesh = timed("voxel remesh", voxel.voxel_remesh, mesh, size)
     after = timed("controllo finale", diagnose.check, result)
     describe("Risultato", after)
+    print(f"  granelli rimossi     {remesh['specks_removed']}")
 
     if not after["closed"]:
         warnings.append("il risultato non è chiuso.")
