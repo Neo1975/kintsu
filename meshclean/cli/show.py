@@ -1,0 +1,100 @@
+"""Testi della riga di comando."""
+
+MAX_SHOWN_WIDE_HOLES = 10
+
+
+def point(values: list[float]) -> str:
+    return "(" + ", ".join(f"{value:.1f}" for value in values) + ")"
+
+
+def show_topology(title: str, info: dict) -> None:
+    x, y, z = info["size_mm"]
+    through = info["through_holes"]
+    print(f"\n{title}")
+    print(f"  triangoli              {info['triangles']}")
+    print(f"  dimensioni (mm)        {x:.2f} x {y:.2f} x {z:.2f}")
+    print(f"  area (cm2)             {info['area_mm2'] / 100:.2f}")
+    print(f"  volume (cm3)           {info['volume_mm3'] / 1000:.2f}{'' if info['closed'] else '  (indicativo: mesh aperta)'}")
+    print(f"  spigolo mediano (mm)   {info['median_edge_mm']:.3f}")
+    print(f"  componenti             {info['components']}")
+    print(f"  buchi                  {info['holes']}")
+    print(f"  spigoli non-manifold   {info['non_manifold_edges']}")
+    print(f"  vertici strozzati      {info['pinched_vertices']}")
+    print(f"  fori passanti          {'non calcolabili' if through is None else through}")
+
+
+def show_holes(info: dict) -> None:
+    listed = info["through_hole_list"]
+    if listed:
+        print(f"\nFori passanti: {info['small_through_holes']} fino a {info['through_hole_limit_mm']:g} mm, {len(listed) - info['small_through_holes']} più larghi")
+        print("  diametro  larghezza  materiale  posizione (mm)")
+        shown = info["small_through_holes"] + MAX_SHOWN_WIDE_HOLES
+        for hole in listed[:shown]:
+            notes = []
+            if hole.get("failed"):
+                notes.append("non chiuso")
+            elif "new" in hole:
+                notes.append("nuovo" if hole["new"] else "già nell'originale")
+            elif hole["defect"] or hole.get("chosen"):
+                notes.append("da chiudere" if hole["defect"] else "da tenere")
+            if hole.get("chosen"):
+                notes.append("scelto da te")
+            wall = "-" if hole["wall_mm"] is None else f"{hole['wall_mm']:.2f}"
+            print(f"  {hole['diameter_mm']:8.2f}  {hole['width_mm']:9.2f}  {wall:>9}  {point(hole['center_mm'])}  {', '.join(notes)}".rstrip())
+        if len(listed) > shown:
+            print(f"  ... altri {len(listed) - shown} più larghi, nel rapporto")
+
+
+def show_diagnosis(info: dict, cleaning: dict) -> None:
+    show_topology("Originale", info)
+    print(f"  cavità interne         {info['cavities']}")
+    print(f"  gusci dentro il solido {info['inner_shells']}")
+    print(f"  facce incrociate       {info['self_intersecting_faces']}")
+    print(f"  facce degeneri         {info['degenerate_faces']}")
+    if fixed := info.get("untangled"):
+        print(f"  sistemati              {fixed['spots']} punti con facce incrociate o degeneri, {fixed['pinches_split']} vertici strozzati")
+        print(f"                         spostamento massimo {fixed['max_shift_mm']:.3f} mm, non riusciti {fixed['spots_failed']}")
+    thickness = info["thickness"]
+    if thickness["min_mm"] is not None:
+        print(f"  spessore (mm)          mediano {thickness['median_mm']:.2f}, 1% più sottile sotto {thickness['p1_mm']:.2f}")
+        print(f"  sotto {thickness['limit_mm']:.1f} mm           {thickness['thin_area_ratio']:.2%} della superficie")
+    for hole in info["largest_holes"][:3]:
+        print(f"  buco                   perimetro {hole['perimeter_mm']:.2f} mm in {point(hole['center_mm'])}")
+    show_holes(info)
+    print("\nPulizia iniziale")
+    print(f"  vertici saldati        {cleaning['vertices_before_weld']} -> {cleaning['vertices_after_weld']}")
+    print(f"  facce eliminate        {cleaning['collapsed_faces_removed']} collassate, {cleaning['duplicate_faces_removed']} doppie")
+    print(f"  facce raddrizzate      {cleaning['flipped_faces']}")
+    if info["healthy"]:
+        print("\nEsito: mesh chiusa e sana.")
+    else:
+        print("\nEsito: mesh da riparare.")
+        for defect in info["defects"]:
+            print(f"  - {defect}")
+
+
+def hole_warnings(info: dict) -> list[str]:
+    warnings = []
+    if info["unmeasured_through_holes"]:
+        warnings.append(f"{info['unmeasured_through_holes']} fori passanti non sono stati misurati: l'elenco è incompleto.")
+    if not info["through_holes_reliable"]:
+        warnings.append("l'elenco dei fori passanti può contenere errori: in qualche punto la superficie si sfiora o attraversa sé stessa.")
+    return warnings
+
+
+def diagnosis_warnings(info: dict) -> list[str]:
+    warnings = hole_warnings(info)
+    if not info["closed"]:
+        warnings.append(
+            "l'originale è aperto: le parti aperte possono sparire o deformarsi nel voxel remesh. "
+            "La chiusura dei buchi arriva nelle fasi successive."
+        )
+    if info["cavities"]:
+        warnings.append(f"il modello ha {info['cavities']} cavità interne. Il voxel remesh, se serve, le riempie.")
+    thickness = info["thickness"]
+    if thickness["thin_area_ratio"]:
+        warnings.append(
+            f"zone sotto {thickness['limit_mm']:.1f} mm: il punto più sottile ({thickness['min_mm']:.2f} mm) "
+            f"è in {point(thickness['thinnest_mm'])}. Punte e bordi affilati risultano sempre sottili."
+        )
+    return warnings

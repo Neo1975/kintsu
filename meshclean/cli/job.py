@@ -1,0 +1,311 @@
+"""Le fasi dopo la diagnosi: riparazione, eventuale voxel remesh, STL, rapporto e pagina."""
+
+import copy
+import json
+import platform
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+
+from meshclean.core import diagnose, io, repair, report, voxel
+from meshclean.core.errors import MeshcleanError
+from meshclean.core.holes import match_holes
+from meshclean.review import data
+
+from .show import diagnosis_warnings, hole_warnings, show_diagnosis, show_holes, show_topology
+
+# 4 volte la tolleranza "resina, standard" (0,05 mm) delle specifiche.
+DEFAULT_VOXEL_MM = 0.2
+# Oltre questa stima il voxel predefinito viene ingrandito, per non esaurire la memoria.
+MAX_TRIANGLES = 10_000_000
+# Spessore minimo stampabile in mm: punti di partenza, da tarare sulla stampante.
+MIN_THICKNESS_MM = {"resin": 0.6, "filament": 1.0}
+# Quota di facce incrociate che si può lasciare: gli slicer le uniscono. Da tarare.
+MAX_CROSSED_RATIO = 1e-4
+# Oltre questo numero di facce difettose lo scioglimento locale non è adatto.
+MAX_UNTANGLED = 5_000
+# Dopo una passata qualche foro può richiedere una nuova misura.
+MAX_REPAIR_PASSES = 3
+SAME_HOLE_MM = 0.05
+
+
+@dataclass
+class Settings:
+    """Parametri di un'esecuzione, salvati con la pagina di revisione."""
+
+    input: str
+    output: str
+    size: float
+    process: str
+    hole_limit: float
+    voxel: float | None
+    up: str
+    diagnose_only: bool
+    review: bool
+
+    @property
+    def stem(self) -> str:
+        return Path(self.input).stem
+
+    def path(self, suffix: str) -> Path:
+        return Path(self.output) / f"{self.stem}_{suffix}"
+
+
+class Session:
+    """Avvisi, tempi e rapporto di un'esecuzione."""
+
+    def __init__(self, settings: Settings):
+        self.times = {}
+        self.warnings = []
+        self.report = {
+            "input": settings.input,
+            "system": platform.platform(),
+            "parameters": {
+                "size_mm": settings.size, "process": settings.process, "hole_limit_mm": settings.hole_limit,
+                "diagnose_only": settings.diagnose_only,
+            },
+            "warnings": self.warnings,
+            "times_s": self.times,
+        }
+
+    def timed(self, name, function, *params):
+        start = time.perf_counter()
+        result = function(*params)
+        self.times[name] = round(time.perf_counter() - start, 3)
+        return result
+
+    def warn(self, text: str) -> None:
+        self.warnings.append(text)
+        print(f"\nATTENZIONE: {text}", flush=True)
+
+    def show_times(self) -> None:
+        print("\nTempi (s)")
+        for name, seconds in self.times.items():
+            print(f"  {name:<20} {seconds:.2f}")
+
+
+def inspect(settings: Settings, session: Session) -> tuple:
+    """Legge, normalizza, scioglie gli incroci e fa la diagnosi. Restituisce mesh e diagnosi."""
+    path = Path(settings.input)
+    raw = session.timed("lettura", io.load, path)
+    mesh, cleaning = session.timed("normalizzazione", io.normalize, raw, settings.size, settings.up)
+    del raw
+    before = session.timed("diagnosi", diagnose.inspect, mesh, MIN_THICKNESS_MM[settings.process])
+    bad = len(before["crossed_faces"]) + len(before["flat_faces"])
+    # Si fa prima di misurare i fori: gli incroci ne falsano l'elenco.
+    if before["through_holes"] is not None and bad + before["pinched_vertices"]:
+        few = bad <= MAX_UNTANGLED
+        faces = [before[key] if few else before[key][:0] for key in ("crossed_faces", "flat_faces")]
+        mesh, before["untangled"] = session.timed("incroci", repair.untangle, mesh, *faces)
+        if not few:  # solo i vertici strozzati: per il resto serve il voxel
+            before["untangled"]["spots_failed"] = bad
+    before.update(session.timed("fori passanti", diagnose.through_holes, mesh, before, settings.hole_limit))
+    diagnose.set_verdict(before)
+    session.report.update(normalization=cleaning, diagnosis=before)
+    choices = settings.path("choices.json")
+    applied, lost = data.apply_choices(choices, settings.size, before)
+    show_diagnosis(before, cleaning)
+    if applied:
+        print(f"\nRiprese {applied} scelte da {choices}")
+    if lost:
+        session.warn(f"{lost} scelte salvate non corrispondono a nessun foro di questo modello.")
+    for warning in diagnosis_warnings(before):
+        session.warn(warning)
+    return mesh, before
+
+
+def close_chosen(mesh, before: dict, limit_mm: float) -> tuple:
+    """Chiude i fori da chiudere. Restituisce la mesh, i fori rimasti e quelli chiusi."""
+    known = before["through_hole_list"]
+    holes = [dict(hole) for hole in known]
+    done = []
+    for _ in range(MAX_REPAIR_PASSES):
+        mesh, closed, failed, lost = repair.close_holes(mesh, holes)
+        done += [holes[index] for index in closed]
+        for index in failed:
+            holes[index]["failed"] = True
+        if not lost:
+            break
+        # Le facce nuove hanno spostato qualche anello: si misura di nuovo quello che resta.
+        info = diagnose.topology(mesh)
+        holes = diagnose.through_holes(mesh, info, limit_mm)["through_hole_list"]
+        for hole, index in zip(holes, match_holes(known, holes, SAME_HOLE_MM)):
+            if index is not None:
+                hole["defect"] = known[index]["defect"]
+        closed = []
+    left = [hole for index, hole in enumerate(holes) if index not in closed]
+    for hole in left:
+        hole["loop"] = np.asarray(mesh.vertices)[hole["loop_index"]]
+        hole["new"] = False
+    return mesh, left, done
+
+
+def fix_holes(settings: Settings, session: Session, mesh, before: dict) -> tuple:
+    """Riparazione locale e controllo del risultato."""
+    chosen = sum(hole["defect"] for hole in before["through_hole_list"])
+    if chosen:
+        print(f"\nChiudo {chosen} fori passanti...", flush=True)
+    result, left, closed = session.timed("riparazione", close_chosen, mesh, before, settings.hole_limit)
+    after = session.timed("controllo finale", diagnose.inspect, result, MIN_THICKNESS_MM[settings.process])
+    unmeasured = (after["through_holes"] or 0) - len(left)
+    after.update(
+        through_hole_limit_mm=settings.hole_limit, through_hole_list=left, unmeasured_through_holes=max(0, unmeasured),
+        through_holes_reliable=before["through_holes_reliable"] and unmeasured >= 0,
+        small_through_holes=sum(hole["small"] for hole in left), hole_frame=None,
+        closed_holes=[{key: hole[key] for key in ("diameter_mm", "center_mm", "axis")} for hole in closed],
+    )
+    diagnose.set_verdict(after)
+    failed = sum(hole.get("failed", False) for hole in left)
+    session.report["repair"] = {"holes_closed": len(closed), "holes_failed": failed}
+    print(f"  chiusi {len(closed)}" + (f", non riusciti {failed}" if failed else ""))
+    if failed:
+        session.warn(f"{failed} fori non si chiudono senza creare altri difetti: restano aperti. Li trovi nella pagina di revisione.")
+    return result, after
+
+
+def voxel_reasons(info: dict) -> list[str]:
+    """Difetti che la riparazione locale non sa sistemare. Elenco vuoto: il voxel remesh non serve."""
+    crossed = info["self_intersecting_faces"]
+    checks = [
+        (info["holes"], "la superficie è aperta"),
+        (info["non_manifold_edges"], "ci sono spigoli non-manifold"),
+        (info["non_orientable_shells"], "ci sono gusci senza un dentro e un fuori"),
+        (info["inner_shells"], "ci sono gusci dentro un altro solido"),
+        (crossed > MAX_CROSSED_RATIO * info["triangles"], f"restano {crossed} facce incrociate"),
+    ]
+    return [text for found, text in checks if found]
+
+
+def remesh(settings: Settings, session: Session, mesh, before: dict, source, original: dict) -> tuple:
+    """Voxel remesh di mesh. source e original servono a riconoscere i fori creati dal voxel."""
+    size = settings.voxel or DEFAULT_VOXEL_MM
+    estimate = voxel.estimate_triangles(before["area_mm2"], size)
+    if estimate > MAX_TRIANGLES:
+        if settings.voxel:
+            session.warn(f"con questo voxel sono previsti circa {estimate / 1e6:.0f} milioni di triangoli.")
+        else:
+            size = voxel.voxel_for_triangles(before["area_mm2"], MAX_TRIANGLES)
+            session.warn(f"voxel ingrandito da {DEFAULT_VOXEL_MM} a {size:.3f} mm per contenere la memoria.")
+    session.report["parameters"]["voxel_mm"] = size
+    print(f"\nVoxel remesh a {size:.3f} mm...", flush=True)
+    result, metrics = session.timed("voxel remesh", voxel.voxel_remesh, mesh, size)
+    after = session.timed("controllo del voxel", diagnose.topology, result)
+    after.update(session.timed("fori del risultato", diagnose.through_holes, result, after, settings.hole_limit))
+    session.timed("confronto dei fori", diagnose.mark_new_holes, source, original, after, size)
+    session.report["voxel"] = metrics
+    after["closed_holes"] = before.get("closed_holes", [])
+    show_topology("Risultato", after)
+    print(f"  granelli rimossi       {metrics['specks_removed']}")
+    show_holes(after)
+
+    if not after["closed"]:
+        session.warn("il risultato non è chiuso.")
+    if after["non_manifold_edges"]:
+        session.warn("il risultato ha spigoli non-manifold.")
+    if after["components"] != before["components"]:
+        session.warn(
+            f"le componenti passano da {before['components']} a {after['components']}: "
+            "parti fuse, parti perse o cavità interne."
+        )
+    listed = after["through_hole_list"]
+    # Senza i fori dell'originale non c'è un termine di paragone.
+    if original["through_holes"] is not None and (new := sum(hole["new"] for hole in listed)):
+        session.warn(f"{new} fori del risultato non c'erano nell'originale: il voxel remesh li crea quando fonde superfici vicine.")
+    for warning in hole_warnings(after):
+        session.warn(warning)
+    return result, after
+
+
+def build(settings: Settings, session: Session, mesh, before: dict) -> tuple:
+    """Dalla diagnosi all'STL. Restituisce mesh, controlli e titolo della vista."""
+    result, after = mesh, before
+    if before["through_holes"] is not None:
+        result, after = fix_holes(settings, session, mesh, before)
+    reasons = voxel_reasons(after)
+    if settings.voxel or reasons:
+        if not settings.voxel:
+            print(f"\nServe il voxel remesh: {'; '.join(reasons)}.")
+        result, after = remesh(settings, session, result, after, mesh, before)
+        name, title = "voxel", "Dopo il voxel"
+    else:
+        name, title = "repaired", "Dopo la riparazione"
+        show_topology("Risultato", after)
+        print(f"  facce incrociate       {after['self_intersecting_faces']}")
+        show_holes(after)
+        print("\nIl voxel remesh non serve: fuori dalle zone riparate la superficie è quella originale.")
+        if after["self_intersecting_faces"]:
+            session.warn(f"restano {after['self_intersecting_faces']} facce incrociate: di solito lo slicer le unisce, controlla l'anteprima.")
+        for warning in hole_warnings(after):
+            session.warn(warning)
+    session.report["result"] = after
+    path = settings.path(f"{name}.stl")
+    session.timed("scrittura", io.save_stl, result, path)
+    session.report["output"] = str(path.resolve())
+    print(f"\nScritto {path.resolve()} ({path.stat().st_size / 1e6:.1f} MB)")
+    return result, after, title
+
+
+def save_result(settings: Settings, session: Session, scene: dict, before: dict, built: tuple) -> None:
+    result, after, title = built
+    folder = settings.path("review")
+    view = session.timed("pagina, risultato", data.save_view, folder, "result", title, result, after)
+    scene["views"] = [scene["views"][0], view]
+    scene["applied"] = [bool(hole["defect"]) for hole in before["through_hole_list"]]
+    data.save_scene(folder, scene)
+
+
+def save_report(settings: Settings, session: Session) -> None:
+    path = settings.path("report.json")
+    report.save_report(session.report, path)
+    print(f"\nRapporto {path.resolve()}")
+
+
+def process(settings: Settings) -> Path | None:
+    """Esecuzione completa. Restituisce la cartella della pagina di revisione, se richiesta."""
+    session = Session(settings)
+    mesh, before = inspect(settings, session)
+    folder = settings.path("review") if settings.review else None
+    try:
+        if folder:
+            view = session.timed("pagina, originale", data.save_view, folder, "original", "Originale", mesh, before)
+            scene = {"model": Path(settings.input).name, "size_mm": settings.size, "choices": settings.path("choices.json").name,
+                     "views": [view], "applied": None}
+            data.save_scene(folder, scene)
+            data.save_job(folder, asdict(settings), session.report, before["hole_frame"])
+        if not settings.diagnose_only:
+            built = build(settings, session, mesh, before)
+            if folder:
+                save_result(settings, session, scene, before, built)
+    except MeshcleanError as exc:
+        session.report["error"] = str(exc)
+        raise
+    finally:
+        # La diagnosi serve soprattutto quando il resto fallisce.
+        save_report(settings, session)
+    session.show_times()
+    return folder
+
+
+def rebuild(folder: Path) -> None:
+    """Rifà riparazione e STL con le scelte attuali, dai dati della pagina di revisione."""
+    folder = Path(folder)
+    saved, original, frame = data.load_job(folder)
+    # La cartella può essere stata spostata: i risultati vanno accanto a lei.
+    settings = Settings(**{**saved, "output": str(folder.parent), "diagnose_only": False, "review": True})
+    scene = json.loads((folder / "scene.json").read_text(encoding="utf-8"))
+    mesh, holes = data.load_view(folder, scene["views"][0])
+    session = Session(settings)
+    before = copy.deepcopy(original["diagnosis"])
+    before.update(through_hole_list=holes, hole_frame=frame)
+    diagnose.set_verdict(before)
+    session.report.update(normalization=original["normalization"], diagnosis=before)
+    try:
+        save_result(settings, session, scene, before, build(settings, session, mesh, before))
+    except MeshcleanError as exc:
+        session.report["error"] = str(exc)
+        raise
+    finally:
+        save_report(settings, session)
+    session.show_times()

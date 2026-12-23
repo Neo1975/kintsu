@@ -2,8 +2,8 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M2, secondo passo (pagina di revisione).** Legge la mesh, la pulisce, ne fa la diagnosi, la ricostruisce con un voxel remesh e scrive un STL in mm e un rapporto JSON. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
-Non sceglie ancora i parametri da solo, non ripara i buchi e non riduce le facce. Il voxel remesh viene eseguito sempre, anche quando la diagnosi dice che non serve.
+**Stato: fase M2 più la riparazione dei singoli difetti, anticipata da M5.** Legge la mesh, la pulisce, ne fa la diagnosi, scioglie gli incroci, chiude i fori passanti scelti e scrive un STL in mm e un rapporto JSON. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
+Non chiude ancora i buchi delle mesh aperte, non riduce le facce e non sceglie da solo il lato del voxel.
 
 ## Installazione su Windows 11
 
@@ -49,7 +49,7 @@ Solo diagnosi:
 python -m meshclean "C:\percorso\drago.glb" --size 180 --diagnose
 ```
 
-Diagnosi, voxel remesh e STL:
+Diagnosi, riparazione e STL:
 
 ```bat
 python -m meshclean "C:\percorso\drago.glb" --size 180
@@ -61,7 +61,7 @@ Lo stesso, e alla fine apre la pagina di revisione:
 python -m meshclean "C:\percorso\drago.glb" --size 180 --review
 ```
 
-I risultati sono `out\drago_report.json` e `out\drago_voxel.stl`. L'originale non viene modificato; i risultati precedenti con lo stesso nome vengono sovrascritti.
+I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out\drago_voxel.stl` se è servito il voxel remesh. L'originale non viene modificato; i risultati precedenti con lo stesso nome vengono sovrascritti.
 
 | Opzione | Significato |
 | --- | --- |
@@ -71,21 +71,22 @@ I risultati sono `out\drago_report.json` e `out\drago_voxel.stl`. L'originale no
 | `--process` | `resin` (predefinito) o `filament`: spessore minimo segnalato, 0,6 o 1,0 mm |
 | `--hole-limit` | i fori passanti fino a questo diametro in mm sono difetti. Predefinito 1 |
 | `--up` | asse verso l'alto nel file, `y` o `z`. Predefinito: `y` per GLB, glTF e OBJ, `z` per STL e PLY |
-| `--voxel` | lato del voxel in mm. Predefinito 0,2, ingrandito da solo se servirebbero più di 10 milioni di triangoli |
+| `--voxel` | esegue comunque il voxel remesh, con questo lato in mm. Senza, si usa solo se serve: a 0,2 mm, ingrandito da solo se servirebbero più di 10 milioni di triangoli |
 | `-o` | cartella di uscita. Predefinita: `out` |
 
 ## Pagina di revisione
 
-Si può usare anche con `--diagnose`: mostra solo l'originale, senza aspettare il voxel.
+Con `--diagnose` si apre prima di riparare: scegli i fori e poi premi «Ripara».
 
 - **Clic su un foro**, nell'elenco o sul modello: la vista ci va e carica la superficie a piena risoluzione. Le frecce su e giù passano al foro vicino.
 - **Doppio clic sul modello**: mostra il dettaglio e le coordinate di quel punto.
 - **Sezione** taglia il materiale davanti al punto scelto; il cursore sposta il taglio. Si attiva da sola se il foro è coperto. In arancione si vede l'interno del materiale.
 - **Chiudi / Tieni**: i fori fino alla soglia partono da «Chiudi», gli altri da «Tieni». Un secondo clic sulla tua scelta la annulla.
-- **Dopo il voxel** mostra il risultato e distingue i fori già presenti nell'originale da quelli creati dal voxel remesh.
+- **Ripara con queste scelte** rifà la riparazione e l'STL, senza ripetere la diagnosi.
+- **Dopo la riparazione** mostra il risultato e l'elenco dei fori chiusi: un clic porta sul punto riparato. Se è servito il voxel remesh la vista si chiama **Dopo il voxel**: distingue i fori già presenti nell'originale da quelli creati dal voxel remesh.
 - **Ho finito** chiude la revisione. Anche `Ctrl+C` nel prompt va bene: ogni scelta è già salvata.
 
-Le scelte stanno in `out\drago_choices.json` e valgono anche per le esecuzioni successive, pure con un `--size` diverso. **Per ora non cambiano l'STL**: la chiusura dei singoli fori arriva con la riparazione.
+Le scelte stanno in `out\drago_choices.json` e valgono anche per le esecuzioni successive, pure con un `--size` diverso.
 
 La pagina legge i dati da `out\drago_review`, che può pesare qualche centinaio di MB e si può cancellare. Finché c'è, la pagina si riapre subito, senza rifare la diagnosi:
 
@@ -93,7 +94,16 @@ La pagina legge i dati da `out\drago_review`, che può pesare qualche centinaio 
 python -m meshclean out\drago_review
 ```
 
-Tutto resta sul computer: la pagina è servita da un indirizzo locale e non usa internet. Chiudi la revisione prima di rielaborare lo stesso modello.
+Tutto resta sul computer: la pagina è servita da un indirizzo locale e non usa internet.
+
+## Riparazione
+
+- **Incroci, facce ad area nulla e vertici strozzati**: si spostano pochi vertici attorno al difetto, al massimo di 0,1 mm. Si fa prima di misurare i fori, perché gli incroci ne falsano l'elenco.
+- **Fori passanti da chiudere**: il tunnel viene riempito e tappato alle due bocche. Se la bocca è troppo larga o troppo lontana, il tappo sta più all'interno e fuori resta una fossetta.
+- Fuori da queste zone la superficie resta identica.
+- Se una riparazione creerebbe un nuovo difetto, il punto resta com'era e viene segnalato: per questo da solo non fa partire il voxel remesh.
+
+Il voxel remesh parte da solo se la mesh è aperta, ha spigoli non-manifold, gusci dentro il solido o senza un dentro e un fuori, oppure se resta incrociato più dello 0,01% delle facce.
 
 ## Come leggere la diagnosi
 
@@ -122,7 +132,7 @@ La mesh è «chiusa e sana» se non ha buchi, spigoli non-manifold, facce incroc
 
 ## Limiti noti
 
-- **Mesh aperte.** Un buco piccolo (lato fino a circa 4 voxel, misurato su una sfera) si chiude da solo. Con uno più grande la superficie sparisce: il programma si ferma con un errore e non scrive nulla. Se la mesh ha più parti e ne sparisce solo una, lo segnala il numero di componenti.
+- **Mesh aperte.** Passano sempre dal voxel remesh. Un buco piccolo (lato fino a circa 4 voxel, misurato su una sfera) si chiude da solo. Con uno più grande la superficie sparisce: il programma si ferma con un errore e non scrive nulla. Se la mesh ha più parti e ne sparisce solo una, lo segnala il numero di componenti.
 - **File pesanti.** Le facce non sono ancora ridotte: a voxel 0,2 mm un modello grande arriva a centinaia di MB. Per una prova rapida usa `--voxel 0.4`.
 - **Memoria.** Circa 4 GB per 7 milioni di triangoli in uscita.
 

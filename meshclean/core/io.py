@@ -95,7 +95,8 @@ def normalize(mesh: trimesh.Trimesh, size_mm: float, up: str = "y") -> tuple[tri
         "duplicate_faces_removed": welded[1] - len(faces),
         "flipped_faces": orientation["flipped_faces"],
     }
-    return trimesh.Trimesh((vertices - origin) * scale, faces, process=False), metrics
+    # Precisione dell'STL: così i controlli valgono anche per il file scritto.
+    return trimesh.Trimesh(((vertices - origin) * scale).astype(np.float32), faces, process=False), metrics
 
 
 def save_stl(mesh: trimesh.Trimesh, path: Path) -> None:

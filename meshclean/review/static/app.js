@@ -132,15 +132,16 @@ function advance(now) {
 }
 
 // Il lato da cui si vede il foro: lungo il suo asse, dove c'è più spazio libero.
-function bestSide(center, axis) {
+function bestSide(center, axis, filled) {
   const ray = new THREE.Raycaster();
   let best = null;
   for (const sign of [1, -1]) {
     const direction = axis.clone().multiplyScalar(sign);
     ray.set(center, direction);
-    const hit = ray.intersectObject(lightMesh)[0];
-    const free = hit ? hit.distance : Infinity;
-    if (!best || free > best.free * 1.01) best = { direction, free };
+    const hits = ray.intersectObject(lightMesh);
+    // Dentro il materiale si sceglie il lato con meno spessore da attraversare.
+    const free = filled ? -(hits[0]?.distance ?? 0) : hits[0]?.distance ?? Infinity;
+    if (!best || free > best.free) best = { direction, free };
   }
   // Appena di lato: guardando dritto non si percepisce la profondità.
   const aside = new THREE.Vector3(0, 0, 1).cross(best.direction);
@@ -157,9 +158,9 @@ async function select(kind, index, center, reach, axis) {
   $("depth").value = 0;
   draw();
   const distance = Math.max(radius * 2.6, reach * 5);
-  const side = axis && bestSide(point, new THREE.Vector3(...axis));
+  const side = axis && bestSide(point, new THREE.Vector3(...axis), kind === "closed");
   // Se il materiale copre la vista, la sezione lo toglie: altrimenti si guarderebbe da dentro il solido.
-  if (side) setCut(side.free < distance);
+  if (side) setCut(kind !== "closed" && side.free < distance);
   fly(point, side ? side.direction : camera.position.clone().sub(controls.target), distance);
   try {
     const query = new URLSearchParams({ view: view.name, x: center[0], y: center[1], z: center[2], r: radius });
@@ -182,7 +183,7 @@ const selectSpot = (index) => select("spot", index, view.spots[index].center_mm,
 
 // --- elenco e segni ----------------------------------------------------------------------
 
-const kindOf = (hole) => ("new" in hole ? (hole.new ? "new" : "keep") : hole.defect ? "close" : "keep");
+const kindOf = (hole) => (hole.failed ? "close" : "new" in hole ? (hole.new ? "new" : "keep") : hole.defect ? "close" : "keep");
 
 function element(tag, properties = {}, ...children) {
   const node = Object.assign(document.createElement(tag), properties);
@@ -197,7 +198,7 @@ function holeRow(hole, index) {
   const row = element("div", { className: `row ${kindOf(hole)}` }, go);
   row.dataset.key = `hole${index}`;
   if ("new" in hole) {
-    row.append(element("span", { className: "tag", textContent: hole.new ? "nuovo" : "già nell'originale" }));
+    row.append(element("span", { className: "tag", textContent: hole.failed ? "non chiuso" : hole.new ? "nuovo" : "già nell'originale" }));
   } else {
     const button = (text, defect) => {
       const node = element("button", { type: "button", textContent: text, onclick: () => choose(index, defect) });
@@ -221,6 +222,15 @@ function draw() {
     const rows = view.holes.map((hole, index) => [hole, index]).filter(([hole]) => hole.small === small);
     if (rows.length) list.append(element("h2", { textContent: `${title}: ${rows.length}` }), ...rows.map(([hole, index]) => holeRow(hole, index)));
   }
+  if (view.closed.length) {
+    list.append(element("h2", { textContent: `Chiusi: ${view.closed.length}` }));
+    view.closed.forEach((hole, index) => {
+      const go = () => select("closed", index, hole.center_mm, hole.diameter_mm / 2, hole.axis);
+      const row = element("div", { className: "row" }, element("button", { type: "button", className: "go plain", textContent: `${mm(hole.diameter_mm)} mm`, onclick: go }));
+      row.dataset.key = `closed${index}`;
+      list.append(row);
+    });
+  }
   if (view.spots.length) {
     list.append(element("h2", { textContent: "Altri punti da guardare" }));
     view.spots.forEach((spot, index) => {
@@ -240,10 +250,15 @@ function draw() {
   if (view.through_holes === null) parts.push("I fori passanti si possono contare solo su una superficie chiusa e senza spigoli non-manifold.");
   else if (!view.through_holes) parts.push("Nessun foro passante.");
   else if (view.name === "original") parts.push(`${view.through_holes} fori passanti: ${counted("close")} da chiudere, ${counted("keep")} da tenere.`);
-  else parts.push(`${view.through_holes} fori passanti: ${counted("keep")} già nell'originale, ${counted("new")} creati dal voxel. Qui non si sceglie: le scelte valgono sull'originale.`);
+  else {
+    parts.push(`${view.through_holes} fori passanti: ${counted("keep")} già nell'originale`);
+    if (counted("new")) parts.push(`, ${counted("new")} creati dal voxel`);
+    if (counted("close")) parts.push(`, ${counted("close")} che non si riescono a chiudere`);
+    parts.push(". Per cambiare le scelte torna all'originale.");
+  }
   if (view.unmeasured) parts.push(`${view.unmeasured} non sono stati misurati e mancano dall'elenco.`);
-  if (!view.reliable) parts.push("L'elenco può contenere errori: la superficie attraversa sé stessa.");
-  $("summary").textContent = parts.join(" ");
+  if (!view.reliable) parts.push("L'elenco può contenere errori: in qualche punto la superficie si sfiora o attraversa sé stessa.");
+  $("summary").textContent = parts.join(" ").replaceAll(" ,", ",").replaceAll(" .", ".");
   drawFocus();
   drawMarks();
 }
@@ -304,6 +319,7 @@ function drawMarks() {
 }
 
 async function choose(index, defect) {
+  if (working) return;
   const hole = view.holes[index];
   // Un clic sulla scelta già fatta a mano torna a quella automatica.
   const value = hole.chosen && hole.defect === defect ? null : defect;
@@ -317,10 +333,54 @@ async function choose(index, defect) {
   }
 }
 
+let working = false;
 function showSaved() {
-  const count = data.views[0].holes.filter((hole) => hole.chosen).length;
-  $("saved").textContent = count ? `${count === 1 ? "1 scelta tua salvata" : `${count} scelte tue salvate`}. La chiusura dei fori arriva con la riparazione.` : "Nessuna modifica alle scelte automatiche.";
+  const holes = data.views[0].holes;
+  const due = !data.applied || holes.some((hole, index) => hole.defect !== data.applied[index]);
+  $("apply").disabled = working || !due;
+  $("apply").classList.toggle("due", due && !working);
+  $("apply").textContent = working ? "Riparazione in corso…" : due ? "Ripara con queste scelte" : "STL aggiornato";
+  const count = holes.filter((hole) => hole.chosen).length;
+  $("saved").textContent = count ? `${count === 1 ? "1 scelta tua salvata" : `${count} scelte tue salvate`}.` : "Nessuna modifica alle scelte automatiche.";
 }
+
+function showViews() {
+  $("views").replaceChildren(...(data.views.length < 2 ? [] : data.views.map((item) => {
+    const button = element("button", { type: "button", textContent: item.title, onclick: () => openView(item.name).catch(lost) });
+    button.dataset.name = item.name;
+    return button;
+  })));
+}
+
+async function followWork() {
+  let work;
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    work = await (await fetchOk("/status")).json();
+  } while (work.state === "working");
+  working = false;
+  if (work.error) {
+    showSaved();
+    $("saved").textContent = `Riparazione non riuscita: ${work.error}`;
+    return;
+  }
+  data = await (await fetchOk("/scene")).json();
+  showViews();
+  showSaved();
+  await openView("result");
+}
+
+$("apply").onclick = async () => {
+  working = true;
+  showSaved();
+  $("saved").textContent = "Puoi continuare a guardare il modello. Il prompt mostra i dettagli.";
+  try {
+    await fetchOk("/apply", { method: "POST" });
+    await followWork();
+  } catch {
+    lost();
+  }
+};
 
 // --- comandi -----------------------------------------------------------------------------
 
@@ -441,11 +501,7 @@ try {
   data = await (await fetchOk("/scene")).json();
   document.title = `Fori di ${data.model}`;
   $("model").textContent = data.model;
-  if (data.views.length > 1) $("views").append(...data.views.map((item) => {
-    const button = element("button", { type: "button", textContent: item.title, onclick: () => openView(item.name).catch(lost) });
-    button.dataset.name = item.name;
-    return button;
-  }));
+  showViews();
   showSaved();
   await openView("original");
   requestAnimationFrame(frame);

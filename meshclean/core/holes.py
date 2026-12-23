@@ -45,7 +45,7 @@ class Surface:
         count, corner = corner_fans(edges)
         origin = np.empty(count, dtype=np.int64)
         origin[corner] = faces.T.ravel()
-        if count != len(vertices):
+        if count != len(vertices) or np.bincount(origin).max() > 1:
             vertices, faces = vertices[origin], corner.reshape(3, -1).T
             edges = build_edges(faces, count)
         self.vertices, self.faces, self.n = vertices, faces, count
@@ -413,7 +413,7 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dic
     for name in chosen[:expected]:
         length, loop = pool[name]
         points = surface.vertices[loop]
-        holes.append({**describe(points), "loop_mm": length, "loop": points, "loop_normals": surface.normals[loop]})
+        holes.append({**describe(points), "loop_mm": length, "loop": points, "loop_index": loop, "loop_normals": surface.normals[loop]})
     holes.sort(key=lambda hole: hole["diameter_mm"])
     # Quanto serve a trace_holes per riconoscere questi fori in una versione rielaborata.
     push = PUSH * np.linalg.norm(np.ptp(surface.vertices, axis=0)) * surface.normals

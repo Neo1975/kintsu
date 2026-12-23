@@ -12,6 +12,7 @@ import numpy as np
 from trimesh.creation import icosphere
 
 from meshclean.cli.main import main
+from meshclean.cli.job import rebuild
 from meshclean.core import diagnose, voxel
 from meshclean.core.errors import MeshcleanError
 from meshclean.review import data
@@ -102,7 +103,7 @@ class PageTest(unittest.TestCase):
         with mock.patch("meshclean.cli.main.open_review") as opened:
             assert main([str(cls.source), "--size", "22", "--diagnose", "--review", "-o", str(cls.out)]) == 0
         cls.folder = opened.call_args.args[0]
-        cls.server = ReviewServer(cls.folder)
+        cls.server = ReviewServer(cls.folder, rebuild)
         cls.thread = threading.Thread(target=cls.server.serve_forever)
         cls.thread.start()
 

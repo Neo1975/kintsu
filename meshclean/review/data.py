@@ -59,11 +59,12 @@ def lighten(vertices: np.ndarray, faces: np.ndarray, target: int = LIGHT_TRIANGL
 
 
 class Detail:
-    """Mesh a piena risoluzione, letta dal disco solo quando serve."""
+    """Mesh a piena risoluzione, da cui si prende la zona attorno a un punto."""
 
     def __init__(self, folder: Path, name: str):
-        self.vertices = np.load(folder / f"{name}_vertices.npy", mmap_mode="r")
-        self.faces = np.load(folder / f"{name}_faces.npy", mmap_mode="r")
+        # Letti per intero: su Windows un file mappato in memoria non si può riscrivere.
+        self.vertices = np.load(folder / f"{name}_vertices.npy")
+        self.faces = np.load(folder / f"{name}_faces.npy")
 
     def patch(self, center: np.ndarray, radius: float) -> tuple[float, bytes]:
         """Facce che toccano la sfera data, e il raggio davvero coperto."""
@@ -94,7 +95,7 @@ def spots(info: dict) -> list[dict]:
          "radius_mm": hole["perimeter_mm"] / np.pi}
         for hole in info["largest_holes"]
     ]
-    if info.get("self_intersecting_faces"):
+    if info.get("self_intersecting_faces") and info.get("untangled", {"spots_failed": 1})["spots_failed"]:
         found.append({"label": f"Facce incrociate ({info['self_intersecting_faces']}): un esempio",
                       "center_mm": info["self_intersection_example_mm"], "radius_mm": 0.5})
     thickness = info.get("thickness", {})
@@ -110,13 +111,13 @@ def save_view(folder: Path, name: str, title: str, mesh: trimesh.Trimesh, info: 
     np.save(folder / f"{name}_vertices.npy", vertices.astype(np.float32))
     np.save(folder / f"{name}_faces.npy", faces.astype(np.int32))
     (folder / f"{name}_light.bin").write_bytes(pack(*lighten(vertices, faces)))
-    holes = [{**for_json(hole), "loop": np.round(hole["loop"], 4).tolist()} for hole in info["through_hole_list"]]
+    holes = [{**for_json(hole), "loop": np.round(hole["loop"], 4).tolist(), "loop_index": hole["loop_index"].tolist()} for hole in info["through_hole_list"]]
     return {
         "name": name, "title": title, "triangles": len(faces),
         "low_mm": vertices.min(axis=0).tolist(), "high_mm": vertices.max(axis=0).tolist(),
         "through_holes": info["through_holes"], "unmeasured": info["unmeasured_through_holes"],
         "reliable": info["through_holes_reliable"], "limit_mm": info["through_hole_limit_mm"],
-        "holes": holes, "spots": spots(info),
+        "holes": holes, "closed": info.get("closed_holes", []), "spots": spots(info),
     }
 
 
@@ -127,8 +128,35 @@ def write_json(path: Path, value) -> None:
     temporary.replace(path)
 
 
-def save_scene(folder: Path, model: str, size_mm: float, choices: Path, views: list[dict]) -> None:
-    write_json(folder / "scene.json", {"model": model, "size_mm": size_mm, "choices": choices.name, "views": views})
+def save_scene(folder: Path, scene: dict) -> None:
+    write_json(folder / "scene.json", scene)
+
+
+def load_view(folder: Path, view: dict) -> tuple[trimesh.Trimesh, list[dict]]:
+    """Mesh a piena risoluzione e fori di una vista salvata."""
+    vertices, faces = (np.load(folder / f"{view['name']}_{part}.npy") for part in ("vertices", "faces"))
+    holes = [{**hole, "loop": np.array(hole["loop"]), "loop_index": np.array(hole["loop_index"], dtype=np.int64)} for hole in view["holes"]]
+    return trimesh.Trimesh(vertices, faces, process=False), holes
+
+
+def save_job(folder: Path, settings: dict, report: dict, frame: dict | None) -> None:
+    """Quanto serve per rifare la riparazione senza ripetere la diagnosi."""
+    write_json(folder / "job.json", {"settings": settings, "report": for_json(report)})
+    parts = {}
+    if frame:
+        parts = {"outer": np.concatenate(frame["outer"]), "lengths": [len(loop) for loop in frame["outer"]],
+                 "component": frame["component"], "face_component": frame["face_component"]}
+    np.savez(folder / "frame.npz", **parts)
+
+
+def load_job(folder: Path) -> tuple[dict, dict, dict | None]:
+    job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+    with np.load(folder / "frame.npz") as parts:
+        frame = None
+        if "outer" in parts:
+            frame = {"outer": np.split(parts["outer"], np.cumsum(parts["lengths"])[:-1]),
+                     "component": parts["component"], "face_component": parts["face_component"]}
+    return job["settings"], job["report"], frame
 
 
 def save_choices(path: Path, size_mm: float, holes: list[dict]) -> None:

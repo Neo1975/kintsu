@@ -122,7 +122,7 @@ def self_intersections(vertices: np.ndarray, faces: np.ndarray, edges: Edges, tr
         involved.append(edges.faces_of(crossed[edges.counts[crossed] > slot], slot))
     involved = np.unique(np.concatenate(involved))
     where = vertices[faces[involved[0]]].mean(axis=0).tolist() if len(involved) else None
-    return {"self_intersecting_faces": len(involved), "self_intersection_example_mm": where}
+    return {"self_intersecting_faces": len(involved), "self_intersection_example_mm": where, "crossed_faces": involved}
 
 
 def thickness(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, tree: igl.AABB, limit_mm: float) -> dict:
@@ -202,11 +202,15 @@ def mark_new_holes(original: trimesh.Trimesh, before: dict, after: dict, voxel_m
 
 def find_defects(info: dict) -> list[str]:
     """Motivi per cui la mesh non è "chiusa e sana". Elenco vuoto: il voxel remesh non serve."""
+    # Gli incroci sciolti prima di misurare i fori non sono più difetti.
+    crossed = info["self_intersecting_faces"]
+    if "untangled" in info and not info["untangled"]["spots_failed"]:
+        crossed = 0
     checks = [
         (info["holes"], "aperta: {} buchi"),
         (info["non_manifold_edges"], "{} spigoli non-manifold"),
         (info["non_orientable_shells"], "{} gusci senza un dentro e un fuori"),
-        (info["self_intersecting_faces"], "{} facce che si intersecano"),
+        (crossed, "{} facce che si intersecano"),
         (info["inner_shells"], "{} gusci dentro un altro solido"),
         (sum(hole["defect"] for hole in info["through_hole_list"]), "{} fori passanti da chiudere"),
     ]
@@ -218,21 +222,27 @@ def set_verdict(info: dict) -> None:
     info["healthy"] = not info["defects"]
 
 
-def diagnose(mesh: trimesh.Trimesh, min_thickness_mm: float, hole_limit_mm: float) -> dict:
-    """Diagnosi completa di una mesh normalizzata."""
+def inspect(mesh: trimesh.Trimesh, min_thickness_mm: float) -> dict:
+    """Diagnosi di una mesh normalizzata, esclusa la misura dei fori passanti."""
     vertices, faces = as_arrays(mesh)
     edges = build_edges(faces, len(vertices))
     normals = cross_products(vertices, faces)
     info = measure(vertices, faces, normals, edges)
     double_area = np.linalg.norm(normals, axis=1)  # doppio dell'area
     sides = np.stack([((vertices[faces[:, i]] - vertices[faces[:, i - 1]]) ** 2).sum(axis=1) for i in range(3)])
-    info["degenerate_faces"] = int((double_area <= DEGENERATE_RATIO * sides.max(axis=0)).sum())
+    info["flat_faces"] = np.flatnonzero(double_area <= DEGENERATE_RATIO * sides.max(axis=0))
+    info["degenerate_faces"] = len(info["flat_faces"])
     info.update(count_shells(vertices, faces, normals, edges))
     tree = igl.AABB()
     tree.init(vertices, faces)
     info.update(self_intersections(vertices, faces, edges, tree))
     info["thickness"] = thickness(vertices, faces, normals, tree, min_thickness_mm)
-    del tree
+    return info
+
+
+def diagnose(mesh: trimesh.Trimesh, min_thickness_mm: float, hole_limit_mm: float) -> dict:
+    """Diagnosi completa di una mesh normalizzata."""
+    info = inspect(mesh, min_thickness_mm)
     info.update(through_holes(mesh, info, hole_limit_mm))
     set_verdict(info)
     return info
