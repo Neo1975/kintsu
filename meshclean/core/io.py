@@ -1,4 +1,4 @@
-"""Lettura di GLB/glTF, normalizzazione e scrittura STL."""
+"""Lettura dei file, normalizzazione e scrittura STL."""
 
 from pathlib import Path
 
@@ -6,29 +6,40 @@ import numpy as np
 import trimesh
 
 from .errors import MeshcleanError
+from .orient import orient
+from .topology import compact
 
 # Distanza di saldatura, come frazione della diagonale.
 WELD_TOLERANCE = 1e-6
 
 
-def load_glb(path: Path) -> trimesh.Trimesh:
-    """Legge la scena, applica le trasformazioni e unisce i nodi."""
+# Formati letti e asse verso l'alto più comune. Solo il glTF lo prescrive.
+UP_AXIS = {".glb": "y", ".gltf": "y", ".obj": "y", ".stl": "z", ".ply": "z"}
+
+
+def load(path: Path) -> trimesh.Trimesh:
+    """Legge il file, applica le trasformazioni della scena e unisce i nodi."""
     path = Path(path)
-    if path.suffix.lower() not in (".glb", ".gltf"):
-        raise MeshcleanError(f"Formato non gestito dal prototipo: {path.suffix or path.name}. Serve un GLB o glTF.")
+    if path.suffix.lower() not in UP_AXIS:
+        raise MeshcleanError(f"Formato non gestito: {path.suffix or path.name}. Servono GLB, glTF, OBJ, STL o PLY.")
     if not path.is_file():
         raise MeshcleanError(f"File non trovato: {path}")
     try:
-        scene = trimesh.load_scene(path, process=False)
-        mesh = scene.to_mesh()
+        # Senza questo trimesh cercherebbe anche i file dei materiali e le texture.
+        options = {"skip_materials": True} if path.suffix.lower() == ".obj" else {}
+        scene = trimesh.load_scene(path, process=False, **options)
+        meshes = [part for part in scene.dump() if isinstance(part, trimesh.Trimesh) and len(part.faces)]
     except Exception as exc:
         raise MeshcleanError(f"Lettura di {path.name} non riuscita: {type(exc).__name__}: {exc}") from exc
-    if len(mesh.faces) == 0:
+    if not meshes:
         raise MeshcleanError(f"{path.name} non contiene triangoli.")
-    if not np.isfinite(mesh.vertices).all():
-        raise MeshcleanError(f"{path.name} contiene coordinate non valide.")
     # Solo geometria: UV, colori e texture non servono.
-    return trimesh.Trimesh(mesh.vertices, mesh.faces, process=False)
+    starts = np.cumsum([0] + [len(part.vertices) for part in meshes])
+    vertices = np.concatenate([np.asarray(part.vertices) for part in meshes])
+    faces = np.concatenate([np.asarray(part.faces) + start for part, start in zip(meshes, starts)])
+    if not np.isfinite(vertices).all():
+        raise MeshcleanError(f"{path.name} contiene coordinate non valide.")
+    return trimesh.Trimesh(vertices, faces, process=False)
 
 
 def weld(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -48,16 +59,42 @@ def weld(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarra
     return vertices[first], faces
 
 
-def normalize(mesh: trimesh.Trimesh, size_mm: float) -> tuple[trimesh.Trimesh, dict]:
-    """Salda, porta Z verso l'alto, scala in mm e appoggia il modello sul piano Z = 0."""
-    vertices, faces = weld(np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces))
-    # glTF ha Y verso l'alto: rotazione di +90 gradi attorno a X.
-    vertices = np.column_stack([vertices[:, 0], -vertices[:, 2], vertices[:, 1]])
-    used = vertices[np.unique(faces)]
-    low, high = used.min(axis=0), used.max(axis=0)
+def drop_duplicates(faces: np.ndarray) -> np.ndarray:
+    """Tiene una sola faccia per ogni terna di vertici, qualunque sia il verso."""
+    low, middle, high = np.sort(faces, axis=1).T
+    order = np.lexsort((high, middle, low))
+    low, middle, high = low[order], middle[order], high[order]
+    repeated = (np.diff(low) == 0) & (np.diff(middle) == 0) & (np.diff(high) == 0)
+    if not repeated.any():
+        return faces
+    keep = np.ones(len(faces), dtype=bool)
+    keep[order[1:][repeated]] = False
+    return faces[keep]
+
+
+def normalize(mesh: trimesh.Trimesh, size_mm: float, up: str = "y") -> tuple[trimesh.Trimesh, dict]:
+    """Salda, pulisce, orienta, porta Z verso l'alto, scala in mm e appoggia sul piano Z = 0."""
+    vertices, faces = compact(np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int64))
+    before = len(vertices), len(faces)
+    vertices, faces = weld(vertices, faces)
+    welded = len(vertices), len(faces)
+    faces = drop_duplicates(faces)
+    vertices, faces = compact(vertices, faces)
+    faces, orientation = orient(vertices, faces)
+    if up == "y":  # rotazione di +90 gradi attorno a X
+        vertices = np.column_stack([vertices[:, 0], -vertices[:, 2], vertices[:, 1]])
+    low, high = vertices.min(axis=0), vertices.max(axis=0)
     scale = size_mm / (high - low).max()
     origin = np.array([(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, low[2]])
-    metrics = {"vertices_before_weld": len(mesh.vertices), "vertices_after_weld": len(vertices), "scale": float(scale)}
+    metrics = {
+        "up_axis": up,
+        "scale": float(scale),
+        "vertices_before_weld": before[0],
+        "vertices_after_weld": welded[0],
+        "collapsed_faces_removed": before[1] - welded[1],
+        "duplicate_faces_removed": welded[1] - len(faces),
+        "flipped_faces": orientation["flipped_faces"],
+    }
     return trimesh.Trimesh((vertices - origin) * scale, faces, process=False), metrics
 
 

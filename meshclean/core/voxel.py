@@ -2,10 +2,9 @@
 
 import numpy as np
 import trimesh
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
 
 from .errors import MeshcleanError
+from .topology import label_graph
 
 try:
     import openvdb as vdb
@@ -33,9 +32,7 @@ def remove_specks(mesh: trimesh.Trimesh, voxel_mm: float) -> tuple[trimesh.Trime
     """
     vertices, faces = np.asarray(mesh.vertices), np.asarray(mesh.faces)
     n = len(vertices)
-    rows, cols = faces[:, [0, 1]].ravel(), faces[:, [1, 2]].ravel()
-    graph = coo_matrix((np.ones(len(rows), dtype=np.int32), (rows, cols)), shape=(n, n))
-    count, labels = connected_components(graph, directed=False)
+    count, labels = label_graph(np.concatenate([faces[:, :2], faces[:, 1:]]), n)
     if count == 1:
         return mesh, 0
     low, high = np.full((count, 3), np.inf), np.full((count, 3), -np.inf)

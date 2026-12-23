@@ -1,39 +1,179 @@
-"""Controlli essenziali. La diagnosi completa arriva con la fase M1."""
+"""Diagnosi: topologia, buchi, gusci, autointersezioni e spessori."""
 
+import igl
 import numpy as np
 import trimesh
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
+
+from .orient import count_shells
+from .topology import Edges, build_edges, cross_products, label_graph
+
+THICKNESS_SAMPLES = 200_000
+# Un triangolo è degenere se l'altezza è sotto questa frazione del lato maggiore.
+DEGENERATE_RATIO = 1e-6
+# Tratto trascurato alle estremità di ogni spigolo nella ricerca delle autointersezioni.
+EDGE_MARGIN = 1e-4
+MAX_LISTED = 10
 
 
-def signed_volume(mesh: trimesh.Trimesh) -> float:
-    a, b, c = (np.asarray(mesh.vertices)[mesh.faces[:, i]] for i in range(3))
-    return float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6)
+def as_arrays(mesh: trimesh.Trimesh) -> tuple[np.ndarray, np.ndarray]:
+    return np.ascontiguousarray(mesh.vertices, dtype=np.float64), np.ascontiguousarray(mesh.faces, dtype=np.int64)
 
 
-def check(mesh: trimesh.Trimesh) -> dict:
-    """Spigoli di bordo e non-manifold, componenti connesse, area, volume."""
-    faces = np.asarray(mesh.faces, dtype=np.int64)
-    n = len(mesh.vertices)
-    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
-    keys = edges.min(axis=1) * n + edges.max(axis=1)
-    keys.sort()
-    starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
-    counts = np.diff(np.r_[starts, len(keys)])
-
-    unique = keys[starts]
-    graph = coo_matrix((np.ones(len(unique), dtype=np.int8), (unique // n, unique % n)), shape=(n, n))
-    labels = connected_components(graph, directed=False)[1]
-    used = np.bincount(faces.ravel(), minlength=n) > 0
-    boundary = int((counts == 1).sum())
+def list_holes(vertices: np.ndarray, edges: Edges) -> dict:
+    """Raggruppa gli spigoli di bordo in anelli, dal più lungo."""
+    ends = edges.ends[edges.counts == 1]
+    if len(ends) == 0:
+        return {"holes": 0, "largest_holes": []}
+    nodes, local = np.unique(ends, return_inverse=True)
+    local = local.reshape(-1, 2)
+    count, labels = label_graph(local, len(nodes))
+    lengths = np.linalg.norm(vertices[ends[:, 0]] - vertices[ends[:, 1]], axis=1)
+    perimeter = np.bincount(labels[local[:, 0]], weights=lengths, minlength=count)
+    size = np.bincount(labels, minlength=count)
+    center = np.column_stack([np.bincount(labels, weights=vertices[nodes, i]) for i in range(3)]) / size[:, None]
+    largest = np.argsort(-perimeter)[:MAX_LISTED]
     return {
-        "vertices": n,
-        "triangles": len(faces),
-        "boundary_edges": boundary,
-        "non_manifold_edges": int((counts > 2).sum()),
-        "closed": boundary == 0,
-        "components": int(np.count_nonzero(np.bincount(labels[faces[:, 0]]))),
-        "area_mm2": float(mesh.area),
-        "volume_mm3": signed_volume(mesh),
-        "size_mm": [float(x) for x in np.ptp(np.asarray(mesh.vertices)[used], axis=0)],
+        "holes": count,
+        "largest_holes": [
+            {"perimeter_mm": float(perimeter[i]), "edges": int(size[i]), "center_mm": center[i].tolist()} for i in largest
+        ],
     }
+
+
+def list_components(vertices: np.ndarray, faces: np.ndarray, edges: Edges) -> dict:
+    """Parti che non condividono alcun vertice, dalla più grande."""
+    count, labels = label_graph(edges.ends, len(vertices))
+    triangles = np.bincount(labels[faces[:, 0]], minlength=count)
+    low, high = np.full((count, 3), np.inf), np.full((count, 3), -np.inf)
+    np.minimum.at(low, labels, vertices)
+    np.maximum.at(high, labels, vertices)
+    size = high - low
+    real = np.flatnonzero(triangles)  # i vertici isolati non contano
+    largest = real[np.argsort(-size[real].max(axis=1), kind="stable")][:MAX_LISTED]
+    return {
+        "components": len(real),
+        "largest_components": [{"triangles": int(triangles[i]), "size_mm": size[i].tolist()} for i in largest],
+    }
+
+
+def topology(mesh: trimesh.Trimesh) -> dict:
+    """Controlli veloci, adatti anche al risultato da milioni di facce."""
+    vertices, faces = as_arrays(mesh)
+    return measure(vertices, faces, cross_products(vertices, faces), build_edges(faces, len(vertices)))
+
+
+def measure(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, edges: Edges) -> dict:
+    used = np.zeros(len(vertices), dtype=bool)
+    used[faces] = True
+    boundary = int((edges.counts == 1).sum())
+    non_manifold = int((edges.counts > 2).sum())
+    lengths = np.linalg.norm(vertices[edges.ends[:, 0]] - vertices[edges.ends[:, 1]], axis=1)
+    info = {
+        "vertices": int(used.sum()),
+        "triangles": len(faces),
+        "size_mm": np.ptp(vertices[used], axis=0).tolist(),
+        "area_mm2": float(np.linalg.norm(normals, axis=1).sum() / 2),
+        "volume_mm3": float((vertices[faces[:, 0]] * normals).sum() / 6),
+        "median_edge_mm": float(np.median(lengths)),
+        "closed": boundary == 0,
+        "boundary_edges": boundary,
+        "non_manifold_edges": non_manifold,
+        **list_holes(vertices, edges),
+        **list_components(vertices, faces, edges),
+    }
+    # Fori passanti dalla formula di Eulero: ha senso solo su superfici chiuse e manifold.
+    euler = info["vertices"] - len(edges.ends) + len(faces)
+    valid = info["closed"] and non_manifold == 0 and euler % 2 == 0
+    info["through_holes"] = info["components"] - euler // 2 if valid else None
+    return info
+
+
+def self_intersections(vertices: np.ndarray, faces: np.ndarray, edges: Edges, tree: igl.AABB) -> dict:
+    """Facce attraversate da uno spigolo di un'altra faccia.
+
+    Due triangoli non complanari si intersecano solo se uno spigolo di uno attraversa
+    l'altro. Le facce sovrapposte ed esattamente complanari non vengono viste.
+    """
+    start = vertices[edges.ends[:, 0]]
+    span = vertices[edges.ends[:, 1]] - start
+    origin, direction = start + EDGE_MARGIN * span, (1 - 2 * EDGE_MARGIN) * span
+    hit = np.asarray(tree.intersect_ray_first(vertices, faces, origin, direction, 1.0)[0]).copy()
+
+    def adjacent(edge, face):
+        return (faces[face][:, :, None] == edges.ends[edge][:, None, :]).any(axis=(1, 2))
+
+    crossed = np.flatnonzero(hit >= 0)
+    # Una faccia vicina colpita per arrotondamento può nasconderne un'altra: si guardano tutte.
+    for edge in crossed[adjacent(crossed, hit[crossed])]:
+        found = tree.intersect_ray(vertices, faces, origin[edge : edge + 1], direction[edge : edge + 1])[0]
+        others = np.array([face for face, t, *_ in found if 0 <= t <= 1], dtype=np.int64)
+        others = others[~adjacent(np.full(len(others), edge), others)]
+        hit[edge] = others[0] if len(others) else -1
+    crossed = np.flatnonzero(hit >= 0)
+    involved = [hit[crossed]]
+    for slot in range(int(edges.counts[crossed].max(initial=0))):
+        involved.append(edges.faces_of(crossed[edges.counts[crossed] > slot], slot))
+    involved = np.unique(np.concatenate(involved))
+    where = vertices[faces[involved[0]]].mean(axis=0).tolist() if len(involved) else None
+    return {"self_intersecting_faces": len(involved), "self_intersection_example_mm": where}
+
+
+def thickness(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, tree: igl.AABB, limit_mm: float) -> dict:
+    """Stima gli spessori: raggi lungo la normale interna da punti distribuiti sull'area."""
+    double_area = np.linalg.norm(normals, axis=1)
+    random = np.random.default_rng(0)  # stesso file, stesso risultato
+    cumulative = np.cumsum(double_area)
+    picked = np.searchsorted(cumulative, random.random(THICKNESS_SAMPLES) * cumulative[-1], side="right")
+    picked = np.minimum(picked, len(faces) - 1)
+    picked = picked[double_area[picked] > 0]
+    u, v = random.random((2, len(picked)))
+    outside = u + v > 1
+    u[outside], v[outside] = 1 - u[outside], 1 - v[outside]
+    a, b, c = (vertices[faces[picked, i]] for i in range(3))
+    points = a + u[:, None] * (b - a) + v[:, None] * (c - a)
+    inward = -normals[picked] / double_area[picked, None]
+    offset = 1e-6 * np.linalg.norm(np.ptp(vertices, axis=0))
+    hit, distance, _ = tree.intersect_ray_first(vertices, faces, points + offset * inward, inward)
+    found = np.asarray(hit) >= 0
+    distance, points = np.asarray(distance)[found] + offset, points[found]
+    if len(distance) == 0:
+        return {"limit_mm": limit_mm, "min_mm": None, "p1_mm": None, "median_mm": None, "thin_area_ratio": None, "thinnest_mm": None}
+    return {
+        "limit_mm": limit_mm,
+        "min_mm": float(distance.min()),
+        "p1_mm": float(np.percentile(distance, 1)),
+        "median_mm": float(np.median(distance)),
+        "thin_area_ratio": float((distance < limit_mm).mean()),
+        "thinnest_mm": points[distance.argmin()].tolist(),
+    }
+
+
+def find_defects(info: dict) -> list[str]:
+    """Motivi per cui la mesh non è "chiusa e sana". Elenco vuoto: il voxel remesh non serve."""
+    checks = [
+        (info["holes"], "aperta: {} buchi"),
+        (info["non_manifold_edges"], "{} spigoli non-manifold"),
+        (info["non_orientable_shells"], "{} gusci senza un dentro e un fuori"),
+        (info["self_intersecting_faces"], "{} facce che si intersecano"),
+        (info["inner_shells"], "{} gusci dentro un altro solido"),
+    ]
+    return [text.format(value) for value, text in checks if value]
+
+
+def diagnose(mesh: trimesh.Trimesh, min_thickness_mm: float) -> dict:
+    """Diagnosi completa di una mesh normalizzata."""
+    vertices, faces = as_arrays(mesh)
+    edges = build_edges(faces, len(vertices))
+    normals = cross_products(vertices, faces)
+    info = measure(vertices, faces, normals, edges)
+    double_area = np.linalg.norm(normals, axis=1)  # doppio dell'area
+    sides = np.stack([((vertices[faces[:, i]] - vertices[faces[:, i - 1]]) ** 2).sum(axis=1) for i in range(3)])
+    info["degenerate_faces"] = int((double_area <= DEGENERATE_RATIO * sides.max(axis=0)).sum())
+    info.update(count_shells(vertices, faces, normals, edges))
+    tree = igl.AABB()
+    tree.init(vertices, faces)
+    info.update(self_intersections(vertices, faces, edges, tree))
+    info["thickness"] = thickness(vertices, faces, normals, tree, min_thickness_mm)
+    info["defects"] = find_defects(info)
+    info["healthy"] = not info["defects"]
+    return info

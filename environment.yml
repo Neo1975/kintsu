@@ -13,3 +13,5 @@ dependencies:
   - pip
   - pip:
       - trimesh==5.2.6
+      - libigl==2.6.3
+      - pillow==13.0.0

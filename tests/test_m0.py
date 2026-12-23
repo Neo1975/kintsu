@@ -50,7 +50,7 @@ class PrototypeTest(unittest.TestCase):
     def test_box_scale_axis_and_seams(self):
         # Alto 2 lungo Y nel glTF: in uscita l'altezza deve stare su Z.
         mesh, text = self.convert(split_vertices(trimesh.creation.box((1, 2, 0.5))), "--size", "40", "--voxel", "0.5")
-        info = diagnose.check(mesh)
+        info = diagnose.topology(mesh)
         self.assert_solid(info)
         np.testing.assert_allclose(info["size_mm"], [20, 10, 40], atol=0.05)
         self.assertAlmostEqual(mesh.bounds[0][2], 0, delta=0.05)
@@ -67,7 +67,7 @@ class PrototypeTest(unittest.TestCase):
 
     def test_sphere(self):
         mesh, _ = self.convert(trimesh.creation.icosphere(5, 1), "--size", "20", "--voxel", "0.25")
-        self.assert_solid(diagnose.check(mesh))
+        self.assert_solid(diagnose.topology(mesh))
         radii = np.linalg.norm(mesh.vertices - [0, 0, 10], axis=1)
         np.testing.assert_allclose(radii, 10, atol=0.05)
 
@@ -78,7 +78,7 @@ class PrototypeTest(unittest.TestCase):
         scene.add_geometry(box)
         scene.add_geometry(box, transform=trimesh.transformations.translation_matrix([0.5, 0, 0]))
         mesh, text = self.convert(scene, "--size", "30", "--voxel", "0.5")
-        info = diagnose.check(mesh)
+        info = diagnose.topology(mesh)
         self.assert_solid(info)
         self.assertAlmostEqual(info["volume_mm3"], 30 * 20 * 20, delta=120)
         self.assertIn("da 2 a 1", text)
@@ -90,7 +90,7 @@ class PrototypeTest(unittest.TestCase):
         speck = trimesh.creation.box((0.5, 0.5, 0.5)).apply_translation([15, 0, 0])
         part = trimesh.creation.box((2, 2, 2)).apply_translation([20, 0, 0])
         mesh, removed = voxel.remove_specks(trimesh.util.concatenate([speck, body, cavity, part]), 0.5)
-        info = diagnose.check(mesh)
+        info = diagnose.topology(mesh)
         self.assertEqual(removed, 2)
         self.assert_solid(info, components=2)
         self.assertAlmostEqual(info["volume_mm3"], 8008, places=3)
@@ -102,7 +102,7 @@ class PrototypeTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("originale è aperto", text)
         self.assertIn("sparire la superficie", error)
-        self.assertFalse((self.folder / "out").exists())
+        self.assertEqual([p.name for p in (self.folder / "out").iterdir()], ["modello_report.json"])
 
     def test_bad_input_is_reported(self):
         broken = self.folder / "rotto.glb"
