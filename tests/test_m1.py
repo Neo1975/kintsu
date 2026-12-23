@@ -38,7 +38,7 @@ def examine(mesh, size=None, limit=0.6):
 
 class DiagnosisTest(unittest.TestCase):
     def assert_info(self, info, **expected):
-        base = dict(components=1, holes=0, boundary_edges=0, non_manifold_edges=0, cavities=0, inner_shells=0,
+        base = dict(components=1, holes=0, boundary_edges=0, non_manifold_edges=0, pinched_vertices=0, cavities=0, inner_shells=0,
                     self_intersecting_faces=0, non_orientable_shells=0, degenerate_faces=0)
         for key, value in {**base, **expected}.items():
             self.assertEqual(info[key], value, key)
@@ -166,8 +166,20 @@ class DiagnosisTest(unittest.TestCase):
     def test_non_manifold_edge(self):
         # Due cubi uniti lungo uno spigolo: quattro facce su quello spigolo.
         info, _, _ = examine(concatenate([box((10, 10, 10)), moved(box((10, 10, 10)), 10, 10, 0)]))
-        self.assert_info(info, non_manifold_edges=1, healthy=False)
+        self.assert_info(info, non_manifold_edges=1, pinched_vertices=0, healthy=False)
         self.assertAlmostEqual(info["volume_mm3"], 2000, places=5)
+
+    def test_pinched_vertices(self):
+        # Due cubi che si toccano in un vertice: una componente, due superfici.
+        info, _, _ = examine(concatenate([box((10, 10, 10)), moved(box((10, 10, 10)), 10, 10, 10)]))
+        self.assert_info(info, vertices=15, pinched_vertices=1, through_holes=0)
+        # Due punti lontani di un toro fatti coincidere: il foro resta uno solo.
+        ring = torus(10, 3)
+        vertices, faces = np.array(ring.vertices), np.array(ring.faces)
+        a, b = vertices[:, 0].argmax(), vertices[:, 0].argmin()
+        vertices[b] = vertices[a]
+        info = diagnose.topology(trimesh.Trimesh(vertices, np.where(faces == b, a, faces), process=False))
+        self.assertEqual((info["pinched_vertices"], info["through_holes"]), (1, 1))
 
     def test_degenerate_face_is_reported_not_removed(self):
         # Un vertice a metà spigolo, usato da un triangolo ad area nulla: toglierlo aprirebbe un buco.

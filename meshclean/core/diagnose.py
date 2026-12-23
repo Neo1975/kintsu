@@ -5,7 +5,7 @@ import numpy as np
 import trimesh
 
 from .orient import count_shells
-from .topology import Edges, build_edges, cross_products, label_graph
+from .topology import Edges, build_edges, count_fans, cross_products, label_graph
 
 THICKNESS_SAMPLES = 200_000
 # Un triangolo è degenere se l'altezza è sotto questa frazione del lato maggiore.
@@ -68,6 +68,7 @@ def measure(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, edges:
     boundary = int((edges.counts == 1).sum())
     non_manifold = int((edges.counts > 2).sum())
     lengths = np.linalg.norm(vertices[edges.ends[:, 0]] - vertices[edges.ends[:, 1]], axis=1)
+    fans = count_fans(faces, edges, len(vertices))
     info = {
         "vertices": int(used.sum()),
         "triangles": len(faces),
@@ -78,13 +79,18 @@ def measure(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, edges:
         "closed": boundary == 0,
         "boundary_edges": boundary,
         "non_manifold_edges": non_manifold,
+        "pinched_vertices": int((fans > 1).sum()),
         **list_holes(vertices, edges),
         **list_components(vertices, faces, edges),
     }
     # Fori passanti dalla formula di Eulero: ha senso solo su superfici chiuse e manifold.
-    euler = info["vertices"] - len(edges.ends) + len(faces)
-    valid = info["closed"] and non_manifold == 0 and euler % 2 == 0
-    info["through_holes"] = info["components"] - euler // 2 if valid else None
+    # Un vertice strozzato conta una volta per ogni punta, come se le punte fossero staccate.
+    info["through_holes"] = None
+    if info["closed"] and non_manifold == 0:
+        euler = int(fans.sum()) - len(edges.ends) + len(faces)
+        surfaces = label_graph(np.column_stack([edges.faces_of(slice(None), 0), edges.faces_of(slice(None), 1)]), len(faces))[0]
+        if euler % 2 == 0:  # dispari solo se la superficie non è orientabile
+            info["through_holes"] = surfaces - euler // 2
     return info
 
 

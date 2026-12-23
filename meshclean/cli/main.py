@@ -56,6 +56,7 @@ def show_topology(title: str, info: dict) -> None:
     print(f"  componenti             {info['components']}")
     print(f"  buchi                  {info['holes']}")
     print(f"  spigoli non-manifold   {info['non_manifold_edges']}")
+    print(f"  vertici strozzati      {info['pinched_vertices']}")
     print(f"  fori passanti          {'non calcolabili' if through is None else through}")
 
 

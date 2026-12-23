@@ -72,6 +72,7 @@ I risultati sono `out\drago_report.json` e `out\drago_voxel.stl`. L'originale no
 | --- | --- |
 | buchi | anelli di bordo. Zero vuol dire mesh chiusa |
 | spigoli non-manifold | spigoli con più di due facce |
+| vertici strozzati | due punte di superficie che si toccano in un solo vertice. Non rendono la mesh «da riparare» |
 | fori passanti | come il buco di una ciambella, non sono difetti |
 | cavità interne | vuoti chiusi nel solido, per esempio un modello già svuotato. Il voxel remesh li riempie |
 | gusci dentro il solido | superfici superflue dentro un altro solido |
