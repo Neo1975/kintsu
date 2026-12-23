@@ -1,0 +1,161 @@
+"""Dati della pagina: modello alleggerito, dettaglio a piena risoluzione, scelte salvate."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import trimesh
+
+from meshclean.core.diagnose import set_verdict
+from meshclean.core.errors import MeshcleanError
+from meshclean.core.holes import match_holes
+from meshclean.core.io import drop_duplicates
+from meshclean.core.report import for_json
+from meshclean.core.topology import compact, cross_products, vertex_sum
+
+# Triangoli del modello alleggerito: abbastanza per orientarsi, pochi per qualunque scheda video.
+LIGHT_TRIANGLES = 600_000
+# Triangoli al massimo in una zona a piena risoluzione. Oltre si restringe il raggio.
+PATCH_TRIANGLES = 1_500_000
+# Le scelte si ritrovano per posizione: a parità di file la misura si ripete identica.
+CHOICE_TOLERANCE_MM = 0.05
+
+
+def pack(vertices: np.ndarray, normals: np.ndarray, faces: np.ndarray) -> bytes:
+    """Formato letto dalla pagina: due conteggi, poi vertici, normali e indici."""
+    return b"".join([
+        np.array([len(vertices), len(faces)], dtype="<u4").tobytes(),
+        vertices.astype("<f4").tobytes(), normals.astype("<f4").tobytes(), faces.astype("<u4").tobytes(),
+    ])
+
+
+def unit(vectors: np.ndarray) -> np.ndarray:
+    return vectors / np.maximum(np.linalg.norm(vectors, axis=1), np.finfo(float).tiny)[:, None]
+
+
+def lighten(vertices: np.ndarray, faces: np.ndarray, target: int = LIGHT_TRIANGLES) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Copia leggera, solo da guardare: unisce i vertici che cadono nello stesso cubetto.
+
+    Le normali sono la somma di quelle originali, quindi le ombre restano dettagliate.
+    I due lati di una parete sottile restano separati grazie al verso della normale.
+    """
+    cross = cross_products(vertices, faces)
+    normals = vertex_sum(cross, faces, len(vertices))
+    if len(faces) > target:
+        area = np.linalg.norm(cross, axis=1).sum() / 2
+        low = vertices.min(axis=0)
+        # Con meno di 2^20 cubetti per lato la chiave sta in 63 bit.
+        side = max(np.sqrt(3 * area / target), np.ptp(vertices, axis=0).max() / 2**19)
+        cell = ((vertices - low) / side).astype(np.int64)
+        facing = (normals > 0) @ np.array([1, 2, 4])
+        key = (((cell[:, 0] << 20 | cell[:, 1]) << 20 | cell[:, 2]) << 3) | facing
+        _, group, size = np.unique(key, return_inverse=True, return_counts=True)
+        vertices = np.column_stack([np.bincount(group, weights=vertices[:, axis]) for axis in range(3)]) / size[:, None]
+        normals = np.column_stack([np.bincount(group, weights=normals[:, axis]) for axis in range(3)])
+        faces = group[faces]
+        a, b, c = faces.T
+        faces = drop_duplicates(faces[(a != b) & (b != c) & (c != a)])
+    return vertices, unit(normals), faces
+
+
+class Detail:
+    """Mesh a piena risoluzione, letta dal disco solo quando serve."""
+
+    def __init__(self, folder: Path, name: str):
+        self.vertices = np.load(folder / f"{name}_vertices.npy", mmap_mode="r")
+        self.faces = np.load(folder / f"{name}_faces.npy", mmap_mode="r")
+
+    def patch(self, center: np.ndarray, radius: float) -> tuple[float, bytes]:
+        """Facce che toccano la sfera data, e il raggio davvero coperto."""
+        distance = np.linalg.norm(self.vertices - np.asarray(center, dtype=np.float32), axis=1)
+        nearest = distance[self.faces].min(axis=1)
+        # Un po' di margine: le facce sul confine servono per le normali.
+        chosen = np.flatnonzero(nearest <= radius * 1.05)
+        if len(chosen) > PATCH_TRIANGLES:
+            order = np.argpartition(nearest[chosen], PATCH_TRIANGLES)
+            radius = float(nearest[chosen[order[PATCH_TRIANGLES]]] / 1.05)
+            chosen = np.sort(chosen[order[:PATCH_TRIANGLES]])
+        if len(chosen) == 0:
+            return radius, pack(np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3)))
+        used, faces = np.unique(self.faces[chosen], return_inverse=True)
+        vertices, faces = np.asarray(self.vertices[used], dtype=np.float64), faces.reshape(-1, 3)
+        normals = unit(vertex_sum(cross_products(vertices, faces), faces, len(vertices)))
+        return radius, pack(vertices, normals, faces)
+
+
+def comma(value: float, digits: int) -> str:
+    return f"{value:.{digits}f}".replace(".", ",")
+
+
+def spots(info: dict) -> list[dict]:
+    """Altri punti da guardare, oltre ai fori passanti."""
+    found = [
+        {"label": f"Buco nella superficie, perimetro {comma(hole['perimeter_mm'], 1)} mm", "center_mm": hole["center_mm"],
+         "radius_mm": hole["perimeter_mm"] / np.pi}
+        for hole in info["largest_holes"]
+    ]
+    if info.get("self_intersecting_faces"):
+        found.append({"label": f"Facce incrociate ({info['self_intersecting_faces']}): un esempio",
+                      "center_mm": info["self_intersection_example_mm"], "radius_mm": 0.5})
+    thickness = info.get("thickness", {})
+    if thickness.get("thinnest_mm") and thickness["min_mm"] < thickness["limit_mm"]:
+        found.append({"label": f"Punto più sottile, {comma(thickness['min_mm'], 2)} mm", "center_mm": thickness["thinnest_mm"], "radius_mm": 0.5})
+    return found
+
+
+def save_view(folder: Path, name: str, title: str, mesh: trimesh.Trimesh, info: dict) -> dict:
+    """Scrive la geometria di una vista e restituisce la sua descrizione per la pagina."""
+    folder.mkdir(parents=True, exist_ok=True)
+    vertices, faces = compact(np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int64))
+    np.save(folder / f"{name}_vertices.npy", vertices.astype(np.float32))
+    np.save(folder / f"{name}_faces.npy", faces.astype(np.int32))
+    (folder / f"{name}_light.bin").write_bytes(pack(*lighten(vertices, faces)))
+    holes = [{**for_json(hole), "loop": np.round(hole["loop"], 4).tolist()} for hole in info["through_hole_list"]]
+    return {
+        "name": name, "title": title, "triangles": len(faces),
+        "low_mm": vertices.min(axis=0).tolist(), "high_mm": vertices.max(axis=0).tolist(),
+        "through_holes": info["through_holes"], "unmeasured": info["unmeasured_through_holes"],
+        "reliable": info["through_holes_reliable"], "limit_mm": info["through_hole_limit_mm"],
+        "holes": holes, "spots": spots(info),
+    }
+
+
+def write_json(path: Path, value) -> None:
+    """Scrittura in due tempi: se si interrompe, il file precedente resta intero."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(value, indent=1, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def save_scene(folder: Path, model: str, size_mm: float, choices: Path, views: list[dict]) -> None:
+    write_json(folder / "scene.json", {"model": model, "size_mm": size_mm, "choices": choices.name, "views": views})
+
+
+def save_choices(path: Path, size_mm: float, holes: list[dict]) -> None:
+    """Salva solo le scelte fatte dall'utente: le altre seguono la soglia."""
+    keys = ("center_mm", "diameter_mm", "defect")
+    chosen = [{key: hole[key] for key in keys} for hole in holes if hole.get("chosen")]
+    write_json(path, {"size_mm": size_mm, "holes": chosen})
+
+
+def apply_choices(path: Path, size_mm: float, info: dict) -> tuple[int, int]:
+    """Riporta sulla diagnosi le scelte salvate. Restituisce quante ritrovate e quante no."""
+    if not path.is_file():
+        return 0, 0
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        scale = size_mm / saved["size_mm"]
+        known = [
+            {"center_mm": [scale * x for x in hole["center_mm"]], "diameter_mm": scale * hole["diameter_mm"], "defect": bool(hole["defect"])}
+            for hole in saved["holes"]
+        ]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise MeshcleanError(f"{path} è danneggiato. Cancellalo per ripartire dalle scelte automatiche.") from exc
+    holes = info["through_hole_list"]
+    applied = 0
+    for hole, index in zip(holes, match_holes(known, holes, CHOICE_TOLERANCE_MM * max(1, scale))):
+        if index is not None:
+            hole["defect"], hole["chosen"] = known[index]["defect"], True
+            applied += 1
+    set_verdict(info)
+    return applied, len(known) - applied

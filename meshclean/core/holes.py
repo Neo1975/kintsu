@@ -14,11 +14,12 @@ gli anelli più corti e si tengono i primi. I passaggi:
 """
 
 import numpy as np
+import igl
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import breadth_first_order, dijkstra, minimum_spanning_tree
 from scipy.spatial import ConvexHull, QhullError
 
-from .topology import build_edges, corner_fans, cross_products, label_graph
+from .topology import build_edges, corner_fans, cross_products, label_graph, vertex_sum
 
 # Oltre questo numero di fori la misura richiederebbe troppo tempo.
 MAX_HOLES = 500
@@ -31,6 +32,8 @@ ROUGH_SEEDS = 2  # per la prima base, che non serve accorciare fino in fondo
 # Distanza dalla superficie per la prova di allacciamento, come frazione della diagonale.
 PUSH = 2e-6
 PAIRS_PER_BLOCK = 4_000_000
+# Una direzione qualunque, per non guardare lungo gli assi del modello.
+TURN = np.linalg.qr(np.random.default_rng(0).normal(size=(3, 3)))[0]
 
 
 class Surface:
@@ -55,6 +58,10 @@ class Surface:
         self.graph = coo_matrix(
             (np.r_[self.lengths, self.lengths], (np.r_[a, b], np.r_[b, a])), shape=(count, count)
         ).tocsr()
+        normals = cross_products(vertices, faces)
+        normals /= np.maximum(np.linalg.norm(normals, axis=1), np.finfo(float).tiny)[:, None]
+        self.normals = vertex_sum(normals, faces, count)
+        self.normals /= np.maximum(np.linalg.norm(self.normals, axis=1), np.finfo(float).tiny)[:, None]
         self._build_basis()
 
     def edge_index(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -295,18 +302,10 @@ def crossing_parity(upper: list[np.ndarray], lower: list[np.ndarray]) -> np.ndar
 
 def linking(surface: Surface, loops: list[np.ndarray]) -> list[int]:
     """Riga i, bit j: l'anello i spostato fuori si allaccia con l'anello j spostato dentro."""
-    vertices, faces = surface.vertices, surface.faces
-    normals = cross_products(vertices, faces)
-    normals /= np.maximum(np.linalg.norm(normals, axis=1), np.finfo(float).tiny)[:, None]
-    total = np.column_stack([
-        np.bincount(faces.ravel(), weights=np.repeat(normals[:, axis], 3), minlength=surface.n) for axis in range(3)
-    ])
-    total /= np.maximum(np.linalg.norm(total, axis=1), np.finfo(float).tiny)[:, None]
-    push = PUSH * np.linalg.norm(np.ptp(vertices, axis=0)) * total
-    # Una direzione qualunque, per non guardare lungo gli assi del modello.
-    turn = np.linalg.qr(np.random.default_rng(0).normal(size=(3, 3)))[0]
-    outer = [(vertices[loop] + push[loop]) @ turn for loop in loops]
-    inner = [(vertices[loop] - push[loop]) @ turn for loop in loops]
+    vertices = surface.vertices
+    push = PUSH * np.linalg.norm(np.ptp(vertices, axis=0)) * surface.normals
+    outer = [(vertices[loop] + push[loop]) @ TURN for loop in loops]
+    inner = [(vertices[loop] - push[loop]) @ TURN for loop in loops]
     # Ogni superficie conta da sola: il foro di un anello resta tale anche se è incatenato a un altro.
     piece = surface.component[[loop[0] for loop in loops]]
     linked = crossing_parity(outer, inner) * (piece[:, None] == piece[None, :])
@@ -375,9 +374,10 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dic
     located conta i fori trovati: se è minore di expected, l'elenco è incompleto.
     reliable è falso se la prova di allacciamento non torna, di solito perché la
     superficie attraversa sé stessa proprio dove passano gli anelli.
+    Ogni foro porta con sé anche i punti dell'anello e le normali della superficie lì.
     """
     if expected == 0 or expected > MAX_HOLES:
-        return {"located": 0, "reliable": True, "holes": []}
+        return {"located": 0, "reliable": True, "holes": [], "frame": None}
     surface = Surface(vertices, faces)
     pool = {}
     for loop in surface.basis_loops():
@@ -409,5 +409,67 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dic
                 for seed in spread(pool[name][1], seeds):
                     add_loops(surface, pool, seed, radius)
         chosen = tighten(surface, pool, surrounds_void)
-    holes = [{**describe(surface.vertices[pool[name][1]]), "loop_mm": pool[name][0]} for name in chosen[:expected]]
-    return {"located": len(holes), "reliable": len(combinations) == expected, "holes": sorted(holes, key=lambda hole: hole["diameter_mm"])}
+    holes = []
+    for name in chosen[:expected]:
+        length, loop = pool[name]
+        points = surface.vertices[loop]
+        holes.append({**describe(points), "loop_mm": length, "loop": points, "loop_normals": surface.normals[loop]})
+    holes.sort(key=lambda hole: hole["diameter_mm"])
+    # Quanto serve a trace_holes per riconoscere questi fori in una versione rielaborata.
+    push = PUSH * np.linalg.norm(np.ptp(surface.vertices, axis=0)) * surface.normals
+    loops = [pool[name][1] for name in basis]
+    frame = {
+        "outer": [(surface.vertices[loop] + push[loop]) @ TURN for loop in loops],
+        "component": surface.component[[loop[0] for loop in loops]],
+        "face_component": surface.component[surface.faces[:, 0]].astype(np.int32),
+    }
+    return {"located": len(holes), "reliable": len(combinations) == expected, "holes": holes, "frame": frame}
+
+
+def trace_holes(vertices: np.ndarray, faces: np.ndarray, frame: dict | None, holes: list[dict], depth_mm: float) -> list[bool]:
+    """Dice quali fori di una versione rielaborata esistevano già nella mesh originale.
+
+    L'anello di ogni foro viene spinto dentro il materiale. Se lì attraversa la superficie
+    originale, passa dove prima c'era il vuoto: il foro è nato da una fusione. Altrimenti è
+    un foro di prima se si allaccia con almeno uno degli anelli esterni dell'originale,
+    cioè se nell'originale non si poteva contrarre.
+    """
+    if not holes:
+        return []
+    if frame is None:
+        return [False] * len(holes)
+    tree = igl.AABB()
+    tree.init(vertices, faces)
+    result = []
+    for hole in holes:
+        depth = np.minimum(depth_mm, 0.4 * hole["loop_walls"])
+        inner = hole["loop"] - depth[:, None] * hole["loop_normals"]
+        crossed = np.asarray(tree.intersect_ray_first(vertices, faces, inner, np.roll(inner, -1, axis=0) - inner, 1.0)[0])
+        if (crossed >= 0).any():
+            result.append(False)
+            continue
+        nearest = np.asarray(tree.squared_distance(vertices, faces, inner[:1])[1]).ravel()[0]
+        same = np.flatnonzero(frame["component"] == frame["face_component"][nearest])
+        result.append(len(same) > 0 and bool(crossing_parity([frame["outer"][i] for i in same], [inner @ TURN]).any()))
+    return result
+
+
+def match_holes(known: list[dict], found: list[dict], tolerance_mm: float) -> list[int | None]:
+    """Per ogni foro trovato, la posizione in known dello stesso foro, o None se non c'è.
+
+    Due fori sono lo stesso se stanno nello stesso punto e hanno più o meno lo stesso diametro.
+    """
+    result = [None] * len(found)
+    if not known or not found:
+        return result
+    centers = [np.array([hole["center_mm"] for hole in group]) for group in (known, found)]
+    sizes = [np.array([hole["diameter_mm"] for hole in group]) for group in (known, found)]
+    distance = np.linalg.norm(centers[0][:, None] - centers[1][None], axis=2)
+    small, large = np.minimum.outer(*sizes), np.maximum.outer(*sizes)
+    same = (distance <= np.maximum(tolerance_mm, 0.25 * small)) & (large - small <= np.maximum(tolerance_mm, 0.3 * large))
+    taken = set()
+    for i, j in sorted(zip(*np.nonzero(same)), key=lambda pair: distance[pair]):
+        if i not in taken and result[j] is None:
+            taken.add(i)
+            result[j] = int(i)
+    return result

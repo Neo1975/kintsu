@@ -2,7 +2,7 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M2, primo passo (misura dei fori passanti).** Legge la mesh, la pulisce, ne fa la diagnosi, la ricostruisce con un voxel remesh e scrive un STL in mm e un rapporto JSON.
+**Stato: fase M2, secondo passo (pagina di revisione).** Legge la mesh, la pulisce, ne fa la diagnosi, la ricostruisce con un voxel remesh e scrive un STL in mm e un rapporto JSON. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
 Non sceglie ancora i parametri da solo, non ripara i buchi e non riduce le facce. Il voxel remesh viene eseguito sempre, anche quando la diagnosi dice che non serve.
 
 ## Installazione su Windows 11
@@ -55,17 +55,45 @@ Diagnosi, voxel remesh e STL:
 python -m meshclean "C:\percorso\drago.glb" --size 180
 ```
 
+Lo stesso, e alla fine apre la pagina di revisione:
+
+```bat
+python -m meshclean "C:\percorso\drago.glb" --size 180 --review
+```
+
 I risultati sono `out\drago_report.json` e `out\drago_voxel.stl`. L'originale non viene modificato; i risultati precedenti con lo stesso nome vengono sovrascritti.
 
 | Opzione | Significato |
 | --- | --- |
 | `--size` | lato maggiore del modello finito, in mm. Obbligatoria |
 | `--diagnose` | solo diagnosi e rapporto |
+| `--review` | alla fine apre la pagina di revisione nel browser |
 | `--process` | `resin` (predefinito) o `filament`: spessore minimo segnalato, 0,6 o 1,0 mm |
 | `--hole-limit` | i fori passanti fino a questo diametro in mm sono difetti. Predefinito 1 |
 | `--up` | asse verso l'alto nel file, `y` o `z`. Predefinito: `y` per GLB, glTF e OBJ, `z` per STL e PLY |
 | `--voxel` | lato del voxel in mm. Predefinito 0,2, ingrandito da solo se servirebbero più di 10 milioni di triangoli |
 | `-o` | cartella di uscita. Predefinita: `out` |
+
+## Pagina di revisione
+
+Si può usare anche con `--diagnose`: mostra solo l'originale, senza aspettare il voxel.
+
+- **Clic su un foro**, nell'elenco o sul modello: la vista ci va e carica la superficie a piena risoluzione. Le frecce su e giù passano al foro vicino.
+- **Doppio clic sul modello**: mostra il dettaglio e le coordinate di quel punto.
+- **Sezione** taglia il materiale davanti al punto scelto; il cursore sposta il taglio. Si attiva da sola se il foro è coperto. In arancione si vede l'interno del materiale.
+- **Chiudi / Tieni**: i fori fino alla soglia partono da «Chiudi», gli altri da «Tieni». Un secondo clic sulla tua scelta la annulla.
+- **Dopo il voxel** mostra il risultato e distingue i fori già presenti nell'originale da quelli creati dal voxel remesh.
+- **Ho finito** chiude la revisione. Anche `Ctrl+C` nel prompt va bene: ogni scelta è già salvata.
+
+Le scelte stanno in `out\drago_choices.json` e valgono anche per le esecuzioni successive, pure con un `--size` diverso. **Per ora non cambiano l'STL**: la chiusura dei singoli fori arriva con la riparazione.
+
+La pagina legge i dati da `out\drago_review`, che può pesare qualche centinaio di MB e si può cancellare. Finché c'è, la pagina si riapre subito, senza rifare la diagnosi:
+
+```bat
+python -m meshclean out\drago_review
+```
+
+Tutto resta sul computer: la pagina è servita da un indirizzo locale e non usa internet. Chiudi la revisione prima di rielaborare lo stesso modello.
 
 ## Come leggere la diagnosi
 
@@ -85,6 +113,7 @@ Di ogni foro passante si misura il punto più stretto:
 
 - **diametro**: quello del cerchio con lo stesso perimetro;
 - **larghezza**: il lato corto, utile per le fessure;
+- **materiale**: lo spessore minimo del materiale attorno al foro. Se è piccolo, a chiudere il foro è solo un filo;
 - **posizione**: coordinate nel modello finito, con Z in alto e l'origine al centro della base.
 
 Se un ponte sottile di materiale unisce due parti, il foro è lo spazio che racchiude, anche se è largo. Le misure sopra i 38 mm circa possono essere stimate per eccesso.
@@ -103,3 +132,7 @@ La mesh è «chiusa e sana» se non ha buchi, spigoli non-manifold, facce incroc
 - `ModuleNotFoundError: openvdb`: manca `conda activate meshclean`.
 - `ModuleNotFoundError: igl`: mancano le librerie della fase M1, vedi sopra.
 - Per ricominciare da capo: `conda env remove -n meshclean`, poi di nuovo il passo 4.
+
+## Componenti di altri
+
+La pagina di revisione include [three.js](https://threejs.org) 0.188.0, licenza MIT, in `meshclean/review/static/vendor`.

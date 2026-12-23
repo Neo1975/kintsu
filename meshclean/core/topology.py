@@ -87,3 +87,9 @@ def cross_products(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
     """Normale di ogni faccia, lunga il doppio dell'area."""
     a, b, c = (vertices[faces[:, i]] for i in range(3))
     return np.cross(b - a, c - a)
+
+
+def vertex_sum(values: np.ndarray, faces: np.ndarray, n: int) -> np.ndarray:
+    """Somma su ogni vertice i vettori delle facce che lo toccano."""
+    corners = faces.ravel()
+    return np.column_stack([np.bincount(corners, weights=np.repeat(values[:, axis], 3), minlength=n) for axis in range(3)])

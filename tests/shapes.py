@@ -28,3 +28,19 @@ def drilled_plate(holes, size=(30, 12, 3), voxel=0.1):
         return solid
 
     return from_distance(distance, -half, half, voxel)
+
+
+def ball_with_handles(voxel=0.12):
+    """Sfera con un ponte da 0,6 mm, un tunnel curvo da 0,7 mm e un anello interrotto per 0,1 mm.
+
+    I fori sono due, il tunnel e il ponte: l'anello ne diventa uno solo se la fessura si fonde.
+    """
+    def distance(x, y, z):
+        ball = np.sqrt(x * x + y * y + z * z) - 8
+        bridge = np.sqrt((np.hypot(x - 8, z) - 4) ** 2 + y * y) - 0.3
+        tunnel = np.sqrt((np.hypot(x + 8, y) - 5) ** 2 + (z - 1) ** 2) - 0.35
+        ring = np.sqrt((np.hypot(y, z - 9) - 3) ** 2 + x * x) - 0.6
+        ring = np.maximum(ring, -np.maximum(abs(y) - 0.05, 9 - z))
+        return np.maximum(np.minimum(np.minimum(ball, bridge), ring), -tunnel)
+
+    return from_distance(distance, [-9] * 3, [13, 9, 13], voxel)

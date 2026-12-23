@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revisione dei fori</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "./vendor/three.module.js"}}</script>
+</head>
+<body>
+<main id="stage">
+  <canvas id="canvas" aria-label="Modello 3D"></canvas>
+  <div id="message" role="status">Carico il modello…</div>
+  <div id="tools">
+    <button type="button" id="whole">Tutto il modello</button>
+    <button type="button" id="ghost" aria-pressed="false">Trasparente</button>
+    <button type="button" id="cut" aria-pressed="false">Sezione</button>
+    <input type="range" id="depth" min="-1" max="1" step="0.01" value="0" aria-label="Profondità della sezione" hidden>
+  </div>
+  <div id="focus" hidden></div>
+</main>
+<aside>
+  <header>
+    <h1 id="model"></h1>
+    <div id="views" role="group" aria-label="Modello mostrato"></div>
+    <p id="summary"></p>
+  </header>
+  <div id="list"></div>
+  <footer>
+    <p id="saved" role="status"></p>
+    <button type="button" id="done">Ho finito</button>
+  </footer>
+</aside>
+<script type="module" src="app.js"></script>
+</body>
+</html>

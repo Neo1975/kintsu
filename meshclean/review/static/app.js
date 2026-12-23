@@ -1,0 +1,455 @@
+import * as THREE from "three";
+import { OrbitControls } from "./vendor/OrbitControls.js";
+
+const $ = (id) => document.getElementById(id);
+const mm = (value) => value.toFixed(2).replace(".", ",");
+const place = (point) => point.map((x, i) => `${"XYZ"[i]} ${x.toFixed(1).replace(".", ",")}`).join("   ");
+const colorOf = (name) => {
+  // Il canvas risolve light-dark() e le variabili nel colore effettivo.
+  const probe = document.createElement("i");
+  probe.style.color = `var(--${name})`;
+  document.body.append(probe);
+  const color = getComputedStyle(probe).color;
+  probe.remove();
+  return new THREE.Color(color);
+};
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 1000);
+camera.up.set(0, 0, 1);
+const renderer = new THREE.WebGLRenderer({ canvas: $("canvas"), antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.zoomToCursor = true;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f98, 1.6));
+const lamp = new THREE.DirectionalLight(0xffffff, 2.2);
+scene.add(camera, lamp, lamp.target);
+
+// La zona a piena risoluzione sostituisce il modello leggero dentro una sfera.
+const zone = { center: { value: new THREE.Vector3() }, radius: { value: 0 } };
+function surface(inside) {
+  const material = new THREE.MeshLambertMaterial({ color: 0xb9bec6, side: THREE.DoubleSide });
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { zoneCenter: zone.center, zoneRadius: zone.radius });
+    shader.vertexShader = "varying vec3 vPlace;\n" + shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvPlace = position;");
+    shader.fragmentShader = "varying vec3 vPlace; uniform vec3 zoneCenter; uniform float zoneRadius;\n" + shader.fragmentShader.replace(
+      "#include <color_fragment>",
+      `#include <color_fragment>
+      if (distance(vPlace, zoneCenter) ${inside ? ">=" : "<"} zoneRadius) discard;
+      if (!gl_FrontFacing) diffuseColor.rgb = vec3(0.80, 0.42, 0.16);`,
+    );
+  };
+  material.customProgramCacheKey = () => String(inside);
+  return material;
+}
+const lightMaterial = surface(false), patchMaterial = surface(true);
+const cutPlane = new THREE.Plane();
+const markers = new THREE.Group(), loops = new THREE.Group();
+scene.add(markers, loops);
+
+let data, view, lightMesh, patchMesh;
+let selected = null;      // { kind: "hole" | "spot" | "point", index, center, radius }
+let request = 0;          // per scartare le risposte arrivate tardi
+let flight = null;
+let size = 1;
+
+function readGeometry(buffer) {
+  const [n, faces] = new Uint32Array(buffer, 0, 2);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(buffer, 8, n * 3), 3));
+  geometry.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(buffer, 8 + n * 12, n * 3), 3));
+  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(buffer, 8 + n * 24, faces * 3), 1));
+  return geometry;
+}
+
+async function fetchOk(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error(`risposta ${response.status}`);
+  return response;
+}
+
+function swap(old, geometry, material) {
+  if (old) {
+    scene.remove(old);
+    old.geometry.dispose();
+  }
+  if (!geometry) return null;
+  const mesh = new THREE.Mesh(geometry, material);
+  scene.add(mesh);
+  return mesh;
+}
+
+const say = (text) => {
+  $("message").textContent = text;
+  $("message").hidden = !text;
+};
+const lost = () => say("Il programma non risponde più. Riapri la pagina dal prompt.");
+
+// --- vista -------------------------------------------------------------------------------
+
+async function openView(name) {
+  const mine = ++request;
+  say("Carico il modello…");
+  const geometry = readGeometry(await (await fetchOk(`/light?view=${name}`)).arrayBuffer());
+  if (mine !== request) return geometry.dispose();
+  view = data.views.find((item) => item.name === name);
+  selected = null;
+  setCut(false);
+  zone.radius.value = 0;
+  patchMesh = swap(patchMesh);
+  lightMesh = swap(lightMesh, geometry, lightMaterial);
+  size = Math.hypot(...view.high_mm.map((x, i) => x - view.low_mm[i]));
+  say("");
+  for (const button of $("views").children) button.setAttribute("aria-pressed", button.dataset.name === name);
+  draw();
+  showWhole();
+}
+
+function showWhole() {
+  const center = new THREE.Vector3(...view.low_mm).add(new THREE.Vector3(...view.high_mm)).divideScalar(2);
+  fly(center, new THREE.Vector3(0.55, -1, 0.3), size * 1.75);
+}
+
+function fly(target, direction, distance) {
+  const offset = camera.position.clone().sub(controls.target);
+  flight = {
+    start: performance.now(),
+    from: { target: controls.target.clone(), direction: offset.lengthSq() ? offset.clone().normalize() : direction.clone().normalize(), distance: offset.length() || distance },
+    to: { target, direction: direction.clone().normalize(), distance },
+    time: matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 700,
+  };
+}
+
+function advance(now) {
+  const { from, to } = flight;
+  const step = Math.min(1, (now - flight.start) / flight.time), ease = step * step * (3 - 2 * step);
+  const turn = new THREE.Quaternion().slerp(new THREE.Quaternion().setFromUnitVectors(from.direction, to.direction), ease);
+  const distance = from.distance * (to.distance / from.distance) ** ease;
+  // Avvicinandosi il bersaglio si centra prima, così il foro non esce dallo schermo.
+  controls.target.lerpVectors(from.target, to.target, to.distance < from.distance ? 1 - (1 - ease) ** 3 : ease);
+  camera.position.copy(from.direction).applyQuaternion(turn).multiplyScalar(distance).add(controls.target);
+  if (step === 1) flight = null;
+}
+
+// Il lato da cui si vede il foro: lungo il suo asse, dove c'è più spazio libero.
+function bestSide(center, axis) {
+  const ray = new THREE.Raycaster();
+  let best = null;
+  for (const sign of [1, -1]) {
+    const direction = axis.clone().multiplyScalar(sign);
+    ray.set(center, direction);
+    const hit = ray.intersectObject(lightMesh)[0];
+    const free = hit ? hit.distance : Infinity;
+    if (!best || free > best.free * 1.01) best = { direction, free };
+  }
+  // Appena di lato: guardando dritto non si percepisce la profondità.
+  const aside = new THREE.Vector3(0, 0, 1).cross(best.direction);
+  if (aside.lengthSq() < 1e-6) aside.set(1, 0, 0);
+  best.direction.addScaledVector(aside.normalize(), 0.25);
+  return best;
+}
+
+async function select(kind, index, center, reach, axis) {
+  const mine = ++request;
+  const radius = Math.min(15, Math.max(1.5, reach * 3));
+  const point = new THREE.Vector3(...center);
+  selected = { kind, index, center, radius };
+  $("depth").value = 0;
+  draw();
+  const distance = Math.max(radius * 2.6, reach * 5);
+  const side = axis && bestSide(point, new THREE.Vector3(...axis));
+  // Se il materiale copre la vista, la sezione lo toglie: altrimenti si guarderebbe da dentro il solido.
+  if (side) setCut(side.free < distance);
+  fly(point, side ? side.direction : camera.position.clone().sub(controls.target), distance);
+  try {
+    const query = new URLSearchParams({ view: view.name, x: center[0], y: center[1], z: center[2], r: radius });
+    const response = await fetchOk(`/patch?${query}`);
+    const geometry = readGeometry(await response.arrayBuffer());
+    if (mine !== request) return geometry.dispose();
+    patchMesh = swap(patchMesh, geometry, patchMaterial);
+    zone.center.value.copy(point);
+    zone.radius.value = Number(response.headers.get("X-Radius"));
+  } catch {
+    lost();
+  }
+}
+
+const selectHole = (index) => {
+  const hole = view.holes[index];
+  return select("hole", index, hole.center_mm, hole.diameter_mm / 2, hole.axis);
+};
+const selectSpot = (index) => select("spot", index, view.spots[index].center_mm, view.spots[index].radius_mm);
+
+// --- elenco e segni ----------------------------------------------------------------------
+
+const kindOf = (hole) => ("new" in hole ? (hole.new ? "new" : "keep") : hole.defect ? "close" : "keep");
+
+function element(tag, properties = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), properties);
+  node.append(...children);
+  return node;
+}
+
+function holeRow(hole, index) {
+  const wall = hole.wall_mm === null ? "" : `materiale ${mm(hole.wall_mm)} mm`;
+  const go = element("button", { type: "button", className: "go", onclick: () => selectHole(index) },
+    element("span", { className: "dot" }), element("strong", { textContent: `${mm(hole.diameter_mm)} mm` }), element("small", { textContent: wall }));
+  const row = element("div", { className: `row ${kindOf(hole)}` }, go);
+  row.dataset.key = `hole${index}`;
+  if ("new" in hole) {
+    row.append(element("span", { className: "tag", textContent: hole.new ? "nuovo" : "già nell'originale" }));
+  } else {
+    const button = (text, defect) => {
+      const node = element("button", { type: "button", textContent: text, onclick: () => choose(index, defect) });
+      node.setAttribute("aria-pressed", hole.defect === defect);
+      return node;
+    };
+    const choice = element("div", { className: "choice" }, button("Chiudi", true), button("Tieni", false));
+    choice.setAttribute("role", "group");
+    choice.setAttribute("aria-label", `Foro da ${mm(hole.diameter_mm)} mm`);
+    row.append(choice);
+  }
+  return row;
+}
+
+function draw() {
+  const limit = view.limit_mm.toString().replace(".", ",");
+  const list = $("list"), scroll = list.scrollTop;
+  list.replaceChildren();
+  const groups = [[`Fino a ${limit} mm`, true], [`Più larghi di ${limit} mm`, false]];
+  for (const [title, small] of groups) {
+    const rows = view.holes.map((hole, index) => [hole, index]).filter(([hole]) => hole.small === small);
+    if (rows.length) list.append(element("h2", { textContent: `${title}: ${rows.length}` }), ...rows.map(([hole, index]) => holeRow(hole, index)));
+  }
+  if (view.spots.length) {
+    list.append(element("h2", { textContent: "Altri punti da guardare" }));
+    view.spots.forEach((spot, index) => {
+      const row = element("div", { className: "row" }, element("button", { type: "button", className: "go plain", textContent: spot.label, onclick: () => selectSpot(index) }));
+      row.dataset.key = `spot${index}`;
+      list.append(row);
+    });
+  }
+  list.scrollTop = scroll;
+  const current = selected && list.querySelector(`[data-key="${selected.kind}${selected.index}"]`);
+  if (current) {
+    current.classList.add("selected");
+    current.scrollIntoView({ block: "nearest" });
+  }
+  const counted = (kind) => view.holes.filter((hole) => kindOf(hole) === kind).length;
+  const parts = [];
+  if (view.through_holes === null) parts.push("I fori passanti si possono contare solo su una superficie chiusa e senza spigoli non-manifold.");
+  else if (!view.through_holes) parts.push("Nessun foro passante.");
+  else if (view.name === "original") parts.push(`${view.through_holes} fori passanti: ${counted("close")} da chiudere, ${counted("keep")} da tenere.`);
+  else parts.push(`${view.through_holes} fori passanti: ${counted("keep")} già nell'originale, ${counted("new")} creati dal voxel. Qui non si sceglie: le scelte valgono sull'originale.`);
+  if (view.unmeasured) parts.push(`${view.unmeasured} non sono stati misurati e mancano dall'elenco.`);
+  if (!view.reliable) parts.push("L'elenco può contenere errori: la superficie attraversa sé stessa.");
+  $("summary").textContent = parts.join(" ");
+  drawFocus();
+  drawMarks();
+}
+
+function drawFocus() {
+  const box = $("focus");
+  box.hidden = !selected;
+  if (!selected) return;
+  const text = [`${place(selected.center)}   (mm)`];
+  if ($("cut").getAttribute("aria-pressed") === "true") text.push("In arancione: l'interno del materiale, tagliato davanti al punto");
+  if (selected.kind === "hole") {
+    const hole = view.holes[selected.index];
+    text.unshift(`Diametro ${mm(hole.diameter_mm)} mm, larghezza ${mm(hole.width_mm)} mm`);
+  }
+  box.replaceChildren(...text.map((line) => element("div", { textContent: line })));
+}
+
+const disc = (() => {
+  const canvas = element("canvas", { width: 64, height: 64 }), pen = canvas.getContext("2d");
+  pen.arc(32, 32, 22, 0, 7);
+  pen.fillStyle = pen.strokeStyle = "#fff";
+  pen.fill();
+  return new THREE.CanvasTexture(canvas);
+})();
+
+function clear(group) {
+  for (const child of [...group.children]) {
+    group.remove(child);
+    child.geometry?.dispose?.();
+    child.material.dispose();
+  }
+}
+
+function drawMarks() {
+  clear(markers);
+  clear(loops);
+  const colors = { close: colorOf("close"), keep: colorOf("keep"), new: colorOf("new") };
+  view.holes.forEach((hole, index) => {
+    const color = colors[kindOf(hole)];
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: disc, color, depthTest: false, sizeAttenuation: false, transparent: true }));
+    sprite.position.set(...hole.center_mm);
+    sprite.userData.index = index;
+    sprite.renderOrder = 2;
+    markers.add(sprite);
+    // Gli anelli si vedono solo da vicino: bastano quelli attorno al punto scelto.
+    if (!selected || Math.hypot(...hole.center_mm.map((x, i) => x - selected.center[i])) > selected.radius + hole.diameter_mm / 2) return;
+    if (hole.loop_mm < 1e-4) return;
+    const curve = new THREE.CatmullRomCurve3(hole.loop.map((point) => new THREE.Vector3(...point)), true);
+    const mine = selected.kind === "hole" && selected.index === index;
+    const thickness = Math.max(selected.radius * 0.003, hole.diameter_mm * 0.012) * (mine ? 1.8 : 1);
+    const tube = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, Math.min(2000, hole.loop.length * 3), thickness, 6, true),
+      new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true }),
+    );
+    tube.renderOrder = 1;
+    loops.add(tube);
+  });
+}
+
+async function choose(index, defect) {
+  const hole = view.holes[index];
+  // Un clic sulla scelta già fatta a mano torna a quella automatica.
+  const value = hole.chosen && hole.defect === defect ? null : defect;
+  try {
+    const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hole: index, defect: value }) };
+    Object.assign(hole, await (await fetchOk("/choose", options)).json());
+    showSaved();
+    draw();
+  } catch {
+    lost();
+  }
+}
+
+function showSaved() {
+  const count = data.views[0].holes.filter((hole) => hole.chosen).length;
+  $("saved").textContent = count ? `${count === 1 ? "1 scelta tua salvata" : `${count} scelte tue salvate`}. La chiusura dei fori arriva con la riparazione.` : "Nessuna modifica alle scelte automatiche.";
+}
+
+// --- comandi -----------------------------------------------------------------------------
+
+const toggle = (id) => {
+  const on = $(id).getAttribute("aria-pressed") !== "true";
+  $(id).setAttribute("aria-pressed", on);
+  return on;
+};
+$("whole").onclick = () => {
+  request++;
+  selected = null;
+  setCut(false);
+  zone.radius.value = 0;
+  patchMesh = swap(patchMesh);
+  draw();
+  showWhole();
+};
+$("ghost").onclick = () => {
+  const on = toggle("ghost");
+  for (const material of [lightMaterial, patchMaterial]) {
+    Object.assign(material, { transparent: on, opacity: on ? 0.22 : 1, depthWrite: !on });
+    material.needsUpdate = true;
+  }
+};
+function setCut(on) {
+  $("cut").setAttribute("aria-pressed", on);
+  $("depth").hidden = !on;
+  $("depth").value = 0;
+  for (const material of [lightMaterial, patchMaterial]) {
+    material.clippingPlanes = on ? [cutPlane] : null;
+    material.needsUpdate = true;
+  }
+  drawFocus();
+}
+$("cut").onclick = () => setCut($("cut").getAttribute("aria-pressed") !== "true");
+renderer.localClippingEnabled = true;
+$("done").onclick = async () => {
+  try {
+    await fetchOk("/done", { method: "POST" });
+    view = null;  // ferma il disegno
+    document.body.replaceChildren(element("p", { textContent: "Scelte salvate. Puoi chiudere questa scheda.", style: "padding: 24px" }));
+  } catch {
+    lost();
+  }
+};
+addEventListener("keydown", (event) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!step || !view?.holes.length || event.target.type === "range") return;
+  event.preventDefault();
+  const index = selected?.kind === "hole" ? selected.index + step : 0;
+  if (view.holes[index]) selectHole(index);
+});
+
+function pointer(event) {
+  const box = renderer.domElement.getBoundingClientRect();
+  return { x: event.clientX - box.left, y: event.clientY - box.top, box };
+}
+let pressed = null;
+renderer.domElement.addEventListener("pointerdown", (event) => {
+  flight = null;
+  pressed = [event.clientX, event.clientY];
+});
+renderer.domElement.addEventListener("click", (event) => {
+  if (!pressed || Math.hypot(event.clientX - pressed[0], event.clientY - pressed[1]) > 4) return;
+  const { x, y, box } = pointer(event);
+  let best = null;
+  for (const marker of markers.children) {
+    if (!marker.visible) continue;
+    const seen = marker.position.clone().project(camera);
+    const distance = Math.hypot((seen.x + 1) / 2 * box.width - x, (1 - seen.y) / 2 * box.height - y);
+    if (seen.z < 1 && distance < 12 && (!best || distance < best.distance)) best = { distance, index: marker.userData.index };
+  }
+  if (best) selectHole(best.index);
+});
+renderer.domElement.addEventListener("dblclick", (event) => {
+  if (!lightMesh) return;
+  const { x, y, box } = pointer(event);
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(x / box.width * 2 - 1, 1 - y / box.height * 2), camera);
+  const cut = $("cut").getAttribute("aria-pressed") === "true";
+  // Vale solo ciò che si vede: niente parti tagliate, e nella zona solo il dettaglio.
+  const hit = ray.intersectObjects([lightMesh, patchMesh].filter(Boolean)).find(({ point, object }) =>
+    (!cut || cutPlane.distanceToPoint(point) >= 0) && (point.distanceTo(zone.center.value) < zone.radius.value) === (object === patchMesh));
+  if (hit) select("point", 0, hit.point.toArray(), 0.8);
+});
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!view) return;
+  const { clientWidth: width, clientHeight: height } = $("stage");
+  const ratio = renderer.getPixelRatio();
+  if (renderer.domElement.width !== Math.floor(width * ratio) || renderer.domElement.height !== Math.floor(height * ratio)) {
+    renderer.setSize(width, height, false);
+    camera.aspect = width / height;
+  }
+  if (flight) advance(now);
+  controls.update();
+  const distance = camera.position.distanceTo(controls.target);
+  camera.near = distance * 0.02;
+  camera.far = distance + size * 2;
+  camera.updateProjectionMatrix();
+  lamp.position.copy(camera.position).addScaledVector(camera.up, distance * 0.4);
+  lamp.target.position.copy(controls.target);
+  const direction = controls.target.clone().sub(camera.position).normalize();
+  const anchor = selected ? new THREE.Vector3(...selected.center) : new THREE.Vector3(...view.low_mm).add(new THREE.Vector3(...view.high_mm)).divideScalar(2);
+  const range = selected ? selected.radius : size / 2;
+  cutPlane.setFromNormalAndCoplanarPoint(direction, anchor.addScaledVector(direction, Number($("depth").value) * range));
+  const dot = 26 / height * 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  for (const marker of markers.children) {
+    marker.scale.setScalar(dot);
+    // Da vicino il segno coprirebbe il foro: lì resta l'anello.
+    marker.visible = !selected || marker.position.distanceTo(new THREE.Vector3(...selected.center)) > selected.radius;
+  }
+  renderer.render(scene, camera);
+}
+
+try {
+  data = await (await fetchOk("/scene")).json();
+  document.title = `Fori di ${data.model}`;
+  $("model").textContent = data.model;
+  if (data.views.length > 1) $("views").append(...data.views.map((item) => {
+    const button = element("button", { type: "button", textContent: item.title, onclick: () => openView(item.name).catch(lost) });
+    button.dataset.name = item.name;
+    return button;
+  }));
+  showSaved();
+  await openView("original");
+  requestAnimationFrame(frame);
+} catch (error) {
+  console.error(error);
+  lost();
+}
