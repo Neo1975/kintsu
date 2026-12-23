@@ -82,8 +82,16 @@ class RepairTest(unittest.TestCase):
         fixed, metrics = repair.untangle(mesh, info["crossed_faces"], info["flat_faces"])
         self.assertEqual(metrics["spots_failed"], 0)
         self.assertLessEqual(metrics["max_shift_mm"], repair.MAX_SHIFT_MM)
-        _, after, _, _ = self.close(fixed)
-        self.assertEqual(after["small_through_holes"], 0)
+        # Con una soglia bassa ne restano alcuni: devono essere quelli dell'elenco iniziale.
+        before = diagnose.diagnose(fixed, 0.6, 0.25)
+        self.assertTrue(before["through_holes_reliable"])
+        with mock.patch("meshclean.cli.job.repair.close_holes", side_effect=repair.close_holes) as passes:
+            _, after, _, left = self.close(fixed, 0.25)
+        self.assertEqual(passes.call_count, 1)
+        self.assertTrue(after["through_holes_reliable"])
+        wanted = [hole["diameter_mm"] for hole in before["through_hole_list"] if not hole["small"]]
+        self.assertGreater(len(wanted), 0)
+        self.assertEqual(sorted(hole["diameter_mm"] for hole in left), sorted(wanted))
 
     def test_pinched_vertices_are_split(self):
         ball = icosphere(3, 5)
@@ -123,13 +131,21 @@ class CommandTest(unittest.TestCase):
 
     def test_healthy_result_skips_the_voxel(self):
         report, text = self.run_cli()
-        self.assertEqual(report["repair"], {"holes_closed": 1, "holes_failed": 0})
+        self.assertEqual(report["repair"], {"holes_closed": 1, "holes_failed": 0, "inner_shells_removed": 0})
         self.assertNotIn("voxel", report)
         self.assertIn("Il voxel remesh non serve", text)
         self.assertTrue(report["result"]["healthy"])
         written = trimesh.load_mesh(self.out / "prova_repaired.stl")
         self.assertTrue(written.is_watertight)
         self.assertEqual(diagnose.topology(written)["through_holes"], 1)
+
+    def test_shell_inside_the_solid_is_removed(self):
+        crumb = icosphere(2, 0.1)
+        trimesh.util.concatenate([ball_with_handles(), crumb]).export(self.source)
+        report, _ = self.run_cli()
+        self.assertEqual(report["repair"]["inner_shells_removed"], 1)
+        self.assertNotIn("voxel", report)
+        self.assertEqual((report["result"]["components"], report["result"]["through_holes"]), (1, 1))
 
     def test_voxel_can_be_forced(self):
         report, _ = self.run_cli("--voxel", "0.3")

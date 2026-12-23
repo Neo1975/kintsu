@@ -10,7 +10,7 @@ gli anelli più corti e si tengono i primi. I passaggi:
    se l'anello si può contrarre;
 3. ricerche locali accorciano gli anelli;
 4. un anello circonda il vuoto se, spostato appena fuori, non si allaccia con nessun
-   anello di base spostato appena dentro.
+   anello di base.
 """
 
 import numpy as np
@@ -30,7 +30,7 @@ MAX_REFINED_MM = 120.0
 SEEDS_PER_LOOP = 6
 ROUGH_SEEDS = 2  # per la prima base, che non serve accorciare fino in fondo
 # Distanza dalla superficie per la prova di allacciamento, come frazione della diagonale.
-PUSH = 2e-6
+PUSH = 1e-9
 PAIRS_PER_BLOCK = 4_000_000
 # Una direzione qualunque, per non guardare lungo gli assi del modello.
 TURN = np.linalg.qr(np.random.default_rng(0).normal(size=(3, 3)))[0]
@@ -60,6 +60,7 @@ class Surface:
         ).tocsr()
         normals = cross_products(vertices, faces)
         normals /= np.maximum(np.linalg.norm(normals, axis=1), np.finfo(float).tiny)[:, None]
+        self.face_normals, self.size = normals, np.linalg.norm(np.ptp(vertices, axis=0))
         self.normals = vertex_sum(normals, faces, count)
         self.normals /= np.maximum(np.linalg.norm(self.normals, axis=1), np.finfo(float).tiny)[:, None]
         self._build_basis()
@@ -300,15 +301,48 @@ def crossing_parity(upper: list[np.ndarray], lower: list[np.ndarray]) -> np.ndar
     return result & 1
 
 
-def linking(surface: Surface, loops: list[np.ndarray]) -> list[int]:
-    """Riga i, bit j: l'anello i spostato fuori si allaccia con l'anello j spostato dentro."""
-    vertices = surface.vertices
-    push = PUSH * np.linalg.norm(np.ptp(vertices, axis=0)) * surface.normals
-    outer = [(vertices[loop] + push[loop]) @ TURN for loop in loops]
-    inner = [(vertices[loop] - push[loop]) @ TURN for loop in loops]
+def outer_curve(surface: Surface, loop: np.ndarray) -> np.ndarray:
+    """Copia dell'anello appena fuori dal materiale, che non tocca mai la superficie.
+
+    Corre sulla striscia di facce a sinistra dell'anello: ogni punto sta poco sopra uno
+    spigolo e due punti di fila stanno sopra la stessa faccia. A differenza di uno
+    spostamento lungo le normali dei vertici, vale anche tra pareti quasi a contatto e
+    sulle pieghe strette.
+    """
+    vertices, faces = surface.vertices, surface.faces
+    points, normals = [], []
+
+    def add(a, b, share):
+        normal = surface.face_normals[surface.edge_faces[surface.edge_index(a, b)]].sum(axis=0)
+        points.append((1 - share) * vertices[a] + share * vertices[b])
+        normals.append(normal)
+
+    def left_of(a, b):
+        """Terzo vertice della faccia che percorre lo spigolo da a verso b."""
+        for face in surface.edge_faces[surface.edge_index(a, b)]:
+            corners = faces[face].tolist()
+            place = corners.index(a)
+            if corners[(place + 1) % 3] == b:
+                return corners[(place + 2) % 3]
+        raise ValueError("superficie non orientata")
+
+    loop = loop.tolist()
+    for before, vertex, after in zip(loop, loop[1:] + loop[:1], loop[2:] + loop[:2]):
+        add(before, vertex, 0.5)
+        side = left_of(before, vertex)
+        while side != after:  # gira attorno al vertice fino al lato successivo dell'anello
+            add(vertex, side, 0.3)
+            side = left_of(side, vertex)
+    normals = np.array(normals)
+    normals /= np.maximum(np.linalg.norm(normals, axis=1), np.finfo(float).tiny)[:, None]
+    return np.array(points) + PUSH * surface.size * normals
+
+
+def linking(surface: Surface, loops: list[np.ndarray], outer: list[np.ndarray]) -> list[int]:
+    """Riga i, bit j: la copia esterna dell'anello i si allaccia con l'anello j."""
     # Ogni superficie conta da sola: il foro di un anello resta tale anche se è incatenato a un altro.
     piece = surface.component[[loop[0] for loop in loops]]
-    linked = crossing_parity(outer, inner) * (piece[:, None] == piece[None, :])
+    linked = crossing_parity(outer, [surface.vertices[loop] @ TURN for loop in loops]) * (piece[:, None] == piece[None, :])
     return [sum(int(bit) << j for j, bit in enumerate(row)) for row in linked]
 
 
@@ -373,7 +407,7 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dic
 
     located conta i fori trovati: se è minore di expected, l'elenco è incompleto.
     reliable è falso se la prova di allacciamento non torna, di solito perché la
-    superficie attraversa sé stessa proprio dove passano gli anelli.
+    superficie attraversa sé stessa.
     Ogni foro porta con sé anche i punti dell'anello e le normali della superficie lì.
     """
     if expected == 0 or expected > MAX_HOLES:
@@ -384,7 +418,9 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dic
         pool[surface.loop_class(loop)] = (surface.length(loop), loop)
     # I giri lunghi attorno al materiale non servono: qui basta una base qualunque.
     basis = tighten(surface, pool, rough=True)
-    rows = linking(surface, [pool[name][1] for name in basis])
+    loops = [pool[name][1] for name in basis]
+    outer = [outer_curve(surface, loop) @ TURN for loop in loops]
+    rows = linking(surface, loops, outer)
     express = coordinates(basis)
 
     def surrounds_void(name: int) -> bool:
@@ -416,10 +452,8 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dic
         holes.append({**describe(points), "loop_mm": length, "loop": points, "loop_index": loop, "loop_normals": surface.normals[loop]})
     holes.sort(key=lambda hole: hole["diameter_mm"])
     # Quanto serve a trace_holes per riconoscere questi fori in una versione rielaborata.
-    push = PUSH * np.linalg.norm(np.ptp(surface.vertices, axis=0)) * surface.normals
-    loops = [pool[name][1] for name in basis]
     frame = {
-        "outer": [(surface.vertices[loop] + push[loop]) @ TURN for loop in loops],
+        "outer": outer,
         "component": surface.component[[loop[0] for loop in loops]],
         "face_component": surface.component[surface.faces[:, 0]].astype(np.int32),
     }

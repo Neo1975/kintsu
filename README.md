@@ -100,10 +100,11 @@ Tutto resta sul computer: la pagina è servita da un indirizzo locale e non usa 
 
 - **Incroci, facce ad area nulla e vertici strozzati**: si spostano pochi vertici attorno al difetto, al massimo di 0,1 mm. Si fa prima di misurare i fori, perché gli incroci ne falsano l'elenco.
 - **Fori passanti da chiudere**: il tunnel viene riempito e tappato alle due bocche. Se la bocca è troppo larga o troppo lontana, il tappo sta più all'interno e fuori resta una fossetta.
+- **Gusci tutti dentro il solido**: vengono tolti, senza cambiare la forma esterna.
 - Fuori da queste zone la superficie resta identica.
 - Se una riparazione creerebbe un nuovo difetto, il punto resta com'era e viene segnalato: per questo da solo non fa partire il voxel remesh.
 
-Il voxel remesh parte da solo se la mesh è aperta, ha spigoli non-manifold, gusci dentro il solido o senza un dentro e un fuori, oppure se resta incrociato più dello 0,01% delle facce.
+Il voxel remesh parte da solo se la mesh è aperta, ha spigoli non-manifold o gusci senza un dentro e un fuori, oppure se resta incrociato più dello 0,01% delle facce.
 
 ## Come leggere la diagnosi
 

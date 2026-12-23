@@ -149,6 +149,13 @@ def fix_holes(settings: Settings, session: Session, mesh, before: dict) -> tuple
         print(f"\nChiudo {chosen} fori passanti...", flush=True)
     result, left, closed = session.timed("riparazione", close_chosen, mesh, before, settings.hole_limit)
     after = session.timed("controllo finale", diagnose.inspect, result, MIN_THICKNESS_MM[settings.process])
+    # Un guscio tutto dentro il solido non cambia la forma: toglierlo equivale a fonderlo.
+    # Può essere una briciola che stava dentro un tunnel appena riempito.
+    swallowed = after["inner_shells"] if after["self_intersecting_faces"] == 0 else 0
+    if swallowed:
+        result, left = repair.drop_faces(result, left, after["inner_faces"])
+        after = session.timed("secondo controllo", diagnose.inspect, result, MIN_THICKNESS_MM[settings.process])
+        print(f"  tolti {swallowed} gusci dentro il solido")
     unmeasured = (after["through_holes"] or 0) - len(left)
     after.update(
         through_hole_limit_mm=settings.hole_limit, through_hole_list=left, unmeasured_through_holes=max(0, unmeasured),
@@ -158,7 +165,7 @@ def fix_holes(settings: Settings, session: Session, mesh, before: dict) -> tuple
     )
     diagnose.set_verdict(after)
     failed = sum(hole.get("failed", False) for hole in left)
-    session.report["repair"] = {"holes_closed": len(closed), "holes_failed": failed}
+    session.report["repair"] = {"holes_closed": len(closed), "holes_failed": failed, "inner_shells_removed": swallowed}
     print(f"  chiusi {len(closed)}" + (f", non riusciti {failed}" if failed else ""))
     if failed:
         session.warn(f"{failed} fori non si chiudono senza creare altri difetti: restano aperti. Li trovi nella pagina di revisione.")

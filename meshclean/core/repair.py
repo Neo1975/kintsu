@@ -197,6 +197,17 @@ def cap(points: np.ndarray, forbidden: np.ndarray) -> np.ndarray | None:
     return np.array(triangles, dtype=np.int64)
 
 
+def drop_faces(mesh: trimesh.Trimesh, holes: list[dict], unwanted: np.ndarray) -> tuple[trimesh.Trimesh, list[dict]]:
+    """Toglie gusci interi e i fori che ne facevano parte. Aggiorna gli indici degli altri."""
+    vertices, faces = as_arrays(mesh)
+    faces = np.delete(faces, unwanted, axis=0)
+    used = np.zeros(len(vertices), dtype=bool)
+    used[faces] = True
+    number = np.cumsum(used) - 1
+    holes = [{**hole, "loop_index": number[hole["loop_index"]]} for hole in holes if used[hole["loop_index"]].all()]
+    return trimesh.Trimesh(vertices[used], number[faces], process=False), holes
+
+
 class Front:
     """Un lato del taglio che avanza lungo il tunnel una faccia alla volta, restando un anello semplice.
 

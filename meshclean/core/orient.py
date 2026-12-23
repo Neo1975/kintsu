@@ -98,13 +98,15 @@ def count_shells(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, e
     """Cavità e gusci interni di una mesh già orientata.
 
     cavities: gusci rivolti verso l'interno, cioè vuoti racchiusi nel solido.
-    inner_shells: solidi interamente dentro un altro solido.
+    inner_shells: solidi interamente dentro un altro solido. inner_faces: le loro facce.
     """
     _, shell, impossible = make_consistent(faces, edges)
-    result = {"cavities": 0, "inner_shells": 0, "non_orientable_shells": impossible}
+    result = {"cavities": 0, "inner_shells": 0, "non_orientable_shells": impossible, "inner_faces": np.zeros(0, dtype=np.int64)}
     volumes = shell_volumes(vertices, faces, normals, shell)
     if len(volumes) > 1:
         inside = probe_front(vertices, faces, normals, shell).min(axis=1) > 0.5
         result["cavities"] = int((volumes < 0).sum())
-        result["inner_shells"] = int(((volumes > 0) & inside).sum())
+        inner = (volumes > 0) & inside
+        result["inner_shells"] = int(inner.sum())
+        result["inner_faces"] = np.flatnonzero(inner[shell])
     return result
