@@ -6,9 +6,7 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-from meshclean.core.diagnose import set_verdict
 from meshclean.core.errors import MeshcleanError
-from meshclean.core.holes import match_holes
 from meshclean.core.io import drop_duplicates
 from meshclean.core.report import for_json
 from meshclean.core.topology import compact, cross_products, vertex_sum
@@ -17,8 +15,6 @@ from meshclean.core.topology import compact, cross_products, vertex_sum
 LIGHT_TRIANGLES = 600_000
 # Triangoli al massimo in una zona a piena risoluzione. Oltre si restringe il raggio.
 PATCH_TRIANGLES = 1_500_000
-# Le scelte si ritrovano per posizione: a parità di file la misura si ripete identica.
-CHOICE_TOLERANCE_MM = 0.05
 
 
 def pack(vertices: np.ndarray, normals: np.ndarray, faces: np.ndarray) -> bytes:
@@ -166,24 +162,25 @@ def save_choices(path: Path, size_mm: float, holes: list[dict]) -> None:
     write_json(path, {"size_mm": size_mm, "holes": chosen})
 
 
-def apply_choices(path: Path, size_mm: float, info: dict) -> tuple[int, int]:
-    """Riporta sulla diagnosi le scelte salvate. Restituisce quante ritrovate e quante no."""
+def load_choices(path: Path, size_mm: float) -> list[dict]:
+    """Le scelte salvate, riportate alla dimensione attuale del modello."""
     if not path.is_file():
-        return 0, 0
+        return []
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
         scale = size_mm / saved["size_mm"]
-        known = [
+        return [
             {"center_mm": [scale * x for x in hole["center_mm"]], "diameter_mm": scale * hole["diameter_mm"], "defect": bool(hole["defect"])}
             for hole in saved["holes"]
         ]
     except (ValueError, KeyError, TypeError) as exc:
         raise MeshcleanError(f"{path} è danneggiato. Cancellalo per ripartire dalle scelte automatiche.") from exc
-    holes = info["through_hole_list"]
-    applied = 0
-    for hole, index in zip(holes, match_holes(known, holes, CHOICE_TOLERANCE_MM * max(1, scale))):
-        if index is not None:
-            hole["defect"], hole["chosen"] = known[index]["defect"], True
-            applied += 1
-    set_verdict(info)
-    return applied, len(known) - applied
+
+
+def mark_choices(holes: list[dict]) -> int:
+    """Segna i fori che seguono una scelta salvata. Restituisce quanti sono."""
+    chosen = [hole for hole in holes if hole.pop("known", None) is not None]
+    for hole in chosen:
+        hole["chosen"] = True
+    return len(chosen)
+

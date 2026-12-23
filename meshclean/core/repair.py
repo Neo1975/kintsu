@@ -5,11 +5,13 @@ senza creare altri difetti, la zona resta com'era e viene segnalata.
 """
 
 import heapq
+from itertools import chain
 
 import igl
 import numpy as np
 import trimesh
-from scipy.sparse import coo_matrix, diags
+from scipy.sparse import coo_matrix, csr_matrix, diags
+from scipy.spatial import cKDTree
 
 from .diagnose import as_arrays, self_intersections
 from .holes import describe
@@ -20,8 +22,8 @@ from .topology import build_edges, compact, corner_fans, cross_products, label_g
 MOUTH_RATIOS = (1.5, 3.0)
 # Sui fori larghi conta questo allargamento, moltiplicato per lo stesso valore.
 MOUTH_EXTRA_MM = 1.0
-# Raggi entro cui si cerca la bocca, dal più economico. Oltre l'ultimo il tappo resta dentro il tunnel.
-SEARCH_MM = (4.0, 15.0, 45.0)
+# Distanza dall'anello entro cui si cerca la bocca. Oltre, il tappo resta dentro il tunnel.
+SEARCH_MM = 45.0
 # Tentativi con tappi via via più vicini al punto più stretto.
 MAX_CAP_TRIALS = 12
 # Oltre questo numero di lati un tappo richiederebbe troppo tempo.
@@ -229,24 +231,36 @@ class Front:
         return result
 
 
-def grow(vertices, faces, inner, loop, limit) -> tuple[list[list], list[list[int]], bool]:
-    """Fa avanzare i due fronti dall'anello alle bocche.
+def grow(patch: "Patch", loop: list[int], center: np.ndarray, radius: float, limit: float) -> tuple[list[list], list[list[int]]]:
+    """Fa avanzare i due fronti dall'anello alle bocche, senza uscire dalla sfera data.
 
-    Restituisce per ogni lato le tappe (poligono, facce tolte da quel lato) e le facce in ordine,
-    e dice se un fronte si è fermato solo perché la zona è finita.
+    Restituisce per ogni lato le tappe (poligono, facce tolte da quel lato) e le facce in ordine.
     """
-    half = {}
-    for index, (a, b, c) in enumerate(faces.tolist()):
-        half[a, b], half[b, c], half[c, a] = (index, c), (index, a), (index, b)
+    vertices = patch.vertices
+    half, inner = {}, {}
+
+    def across(a, b):
+        """Faccia che percorre lo spigolo da a verso b, e il suo terzo vertice."""
+        if (a, b) not in half:
+            for index, corners in patch.around(a):
+                place = corners.index(a)
+                half[a, corners[place - 2]] = index, corners[place - 1]
+        return half[a, b]
+
+    def inside(vertex):
+        if vertex not in inner:
+            inner[vertex] = np.linalg.norm(vertices[vertex] - center) <= radius
+        return inner[vertex]
+
     distance = {vertex: 0.0 for vertex in loop}
     fronts = [Front(loop), Front(loop[::-1])]
     touched, taken = set(loop), set()
     steps, removed = [[(front.polygon(), 0)] for front in fronts], [[], []]
-    queue, clipped, order = [], False, 0
+    queue, order = [], 0
 
     def propose(side, a, b):
         nonlocal order
-        face, v = half[a, b]
+        face, v = across(a, b)
         if v not in distance or distance[v] > 0:
             reach = min(distance[a] + np.linalg.norm(vertices[v] - vertices[a]), distance[b] + np.linalg.norm(vertices[v] - vertices[b]))
             distance[v] = min(distance.get(v, np.inf), float(reach))
@@ -271,8 +285,8 @@ def grow(vertices, faces, inner, loop, limit) -> tuple[list[list], list[list[int
                 front.open = False
                 continue
             steps[side].append((polygon, len(removed[side])))
-        if not (inner[a] and inner[b] and inner[v]):
-            front.open, clipped = False, True
+        if not (inside(a) and inside(b) and inside(v)):
+            front.open = False
             continue
         if len(front.next) > 3 and front.next.get(b) == v:  # la faccia tocca due lati di fila
             front.next[a] = v
@@ -292,18 +306,67 @@ def grow(vertices, faces, inner, loop, limit) -> tuple[list[list], list[list[int
         removed[side].append(face)
         for edge in fresh:
             propose(side, *edge)
-    return steps, removed, clipped
+    return steps, removed
 
 
-class Closer:
-    """Chiude i fori su una copia della mesh. Gli indici dei vertici non cambiano fino alla fine."""
+class Patch:
+    """Mesh da modificare poche facce alla volta, con ricerche che costano quanto la zona guardata.
+
+    Le facce aggiunte hanno indici dopo quelle originali. I vertici non cambiano.
+    """
 
     def __init__(self, mesh: trimesh.Trimesh):
-        self.vertices, self.faces = as_arrays(mesh)
+        self.vertices, self.original = as_arrays(mesh)
+        n = len(self.original)
+        corners = self.original.ravel()
+        # Facce attorno a ogni vertice, in ordine: le righe di una matrice vertici x facce.
+        incidence = csr_matrix((np.ones(3 * n, dtype=np.int8), corners, np.arange(0, 3 * n + 1, 3)), shape=(n, len(self.vertices))).tocsc()
+        self.first, self.incident = incidence.indptr, incidence.indices
+        self.alive = np.ones(n, dtype=bool)
+        self.added, self.added_at = {}, {}
+        self.next_face = n
+        self.tree = cKDTree(self.vertices)
 
-    def zone(self, center: np.ndarray, radius: float) -> tuple[np.ndarray, np.ndarray]:
-        inner = np.linalg.norm(self.vertices - center, axis=1) <= radius
-        return touching(self.faces, inner), inner
+    def around(self, vertex: int) -> list[tuple[int, list[int]]]:
+        """Facce attorno a un vertice: indice e vertici."""
+        index = self.incident[self.first[vertex] : self.first[vertex + 1]]
+        index = index[self.alive[index]]
+        return list(zip(index.tolist(), self.original[index].tolist())) + [(face, self.added[face]) for face in self.added_at.get(vertex, ())]
+
+    def touching(self, vertices: np.ndarray, without: set = frozenset()) -> np.ndarray:
+        """Vertici delle facce che toccano quelli dati, in ordine di indice."""
+        vertices = np.asarray(vertices, dtype=np.int64)
+        start, counts = self.first[vertices].astype(np.int64), np.diff(self.first)[vertices]
+        index = self.incident[np.repeat(start - np.r_[0, np.cumsum(counts)[:-1]], counts) + np.arange(counts.sum())]
+        index = np.unique(index[self.alive[index]])
+        if without:
+            index = index[~np.isin(index, list(without))]
+        added = sorted(set(chain.from_iterable(self.added_at.get(vertex, ()) for vertex in vertices.tolist())) - without) if self.added else []
+        return np.concatenate([self.original[index], np.array([self.added[face] for face in added], dtype=np.int64).reshape(-1, 3)])
+
+    def replace(self, gone: list[int], new: np.ndarray) -> np.ndarray:
+        """Toglie e aggiunge facce. Restituisce i vertici delle facce tolte."""
+        corners = [self.added[face] if face in self.added else self.original[face].tolist() for face in gone]
+        for face in gone:
+            if face in self.added:
+                for vertex in self.added.pop(face):
+                    self.added_at[vertex].remove(face)
+            else:
+                self.alive[face] = False
+        for triangle in new.tolist():
+            self.added[self.next_face] = triangle
+            for vertex in triangle:
+                self.added_at.setdefault(vertex, []).append(self.next_face)
+            self.next_face += 1
+        return np.unique(np.array(corners, dtype=np.int64))
+
+    @property
+    def faces(self) -> np.ndarray:
+        return np.concatenate([self.original[self.alive], np.array(list(self.added.values()), dtype=np.int64).reshape(-1, 3)])
+
+
+class Closer(Patch):
+    """Chiude i fori su una copia della mesh. Gli indici dei vertici non cambiano fino alla fine."""
 
     def close(self, loop: np.ndarray) -> dict | None:
         """Riempie il tunnel attorno a un anello. None se non ci riesce senza creare difetti."""
@@ -311,36 +374,23 @@ class Closer:
         center = points.mean(axis=0)
         size = np.linalg.norm(points - center, axis=1).max()
         narrow = describe(points)["diameter_mm"]
+        corners = self.vertices[self.touching(loop)]
+        spacing = np.median(np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=2))
         for ratio in MOUTH_RATIOS:
-            for reach in SEARCH_MM:
-                zone, inner = self.zone(center, size + reach)
-                used, local = np.unique(self.faces[zone], return_inverse=True)
-                local = local.reshape(-1, 3)
-                start = np.searchsorted(used, loop)
-                place = self.vertices[used]
-                around = np.zeros(len(used), dtype=bool)
-                around[start] = True
-                corners = place[local[touching(local, around)]]
-                spacing = np.median(np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=2))
-                limit = max(narrow + min((ratio - 1) * narrow, ratio * MOUTH_EXTRA_MM), narrow + ratio * spacing)
-                steps, removed, clipped = grow(place, local, inner[used], start.tolist(), limit)
-                if not clipped:
-                    break
-            done = self.place_caps(zone, used, local, steps, removed)
-            if done:
+            limit = max(narrow + min((ratio - 1) * narrow, ratio * MOUTH_EXTRA_MM), narrow + ratio * spacing)
+            if done := self.place_caps(*grow(self, loop.tolist(), center, size + SEARCH_MM, limit)):
                 return done
         return None
 
-    def place_caps(self, zone, used, local, steps, removed) -> dict | None:
+    def place_caps(self, steps, removed) -> dict | None:
         """Mette un tappo per lato, il più vicino possibile alla bocca, e aggiorna la mesh."""
         def candidates(side):
             last = len(steps[side]) - 1
             for step in np.unique(np.linspace(last, 0, min(last + 1, MAX_CAP_TRIALS)).astype(int))[::-1]:
                 polygon, count = steps[side][step]
-                keep = np.ones(len(local), dtype=bool)
-                keep[removed[side][:count]] = False
-                new = self.make_cap(polygon, used, local[keep])
-                if new is not None and self.is_clean(used, local[keep], new, [polygon]):
+                gone = set(removed[side][:count])
+                new = self.make_cap(polygon, gone)
+                if new is not None and self.is_clean(gone, new, [polygon]):
                     yield polygon, count, new
 
         # I tappi larghi costano: il successivo si calcola solo se il precedente non va.
@@ -357,36 +407,36 @@ class Closer:
             polygons = [polygon for polygon, _, _ in chosen]
             if set(polygons[0]) & set(polygons[1]):
                 continue  # i due tappi si toccherebbero
-            gone = np.array(removed[0][: chosen[0][1]] + removed[1][: chosen[1][1]], dtype=np.int64)
-            keep = np.ones(len(local), dtype=bool)
-            keep[gone] = False
+            gone = removed[0][: chosen[0][1]] + removed[1][: chosen[1][1]]
             new = np.concatenate([triangles for _, _, triangles in chosen])
-            if self.is_clean(used, local[keep], new, polygons):
-                self.faces = np.concatenate([np.delete(self.faces, zone[gone], axis=0), used[new]])
-                return {"removed": used[np.unique(local[gone])], "polygons": [used[polygon] for polygon in polygons]}
+            if self.is_clean(set(gone), new, polygons):
+                return {"removed": self.replace(gone, new), "polygons": [np.array(polygon) for polygon in polygons]}
         return None
 
-    def make_cap(self, polygon: list[int], used: np.ndarray, kept: np.ndarray) -> np.ndarray | None:
+    def make_cap(self, polygon: list[int], gone: set[int]) -> np.ndarray | None:
         ring = np.array(polygon[::-1])  # verso opposto alle facce che restano
-        place = np.full(len(used), -1, dtype=np.int64)
-        place[ring] = np.arange(len(ring))
-        sides = place[kept[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)]
-        sides = sides[(sides >= 0).all(axis=1)]
+        order = np.argsort(ring)
+        sides = self.touching(ring, gone)[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+        place = order[np.minimum(np.searchsorted(ring[order], sides), len(ring) - 1)]
+        place = place[(ring[place] == sides).all(axis=1)]
         forbidden = np.zeros((len(ring), len(ring)), dtype=bool)
-        forbidden[sides[:, 0], sides[:, 1]] = forbidden[sides[:, 1], sides[:, 0]] = True
-        triangles = cap(self.vertices[used[ring]], forbidden)
+        forbidden[place[:, 0], place[:, 1]] = forbidden[place[:, 1], place[:, 0]] = True
+        triangles = cap(self.vertices[ring], forbidden)
         return None if triangles is None else ring[triangles]
 
-    def is_clean(self, used: np.ndarray, kept: np.ndarray, new: np.ndarray, polygons: list) -> bool:
+    def is_clean(self, gone: set[int], new: np.ndarray, polygons: list) -> bool:
         """Vero se i tappi non attraversano la superficie attorno."""
-        points = self.vertices[used]
-        near = np.zeros(len(points), dtype=bool)
+        near = []
         for polygon in polygons:
-            center = points[polygon].mean(axis=0)
-            radius = np.linalg.norm(points[polygon] - center, axis=1).max()
-            near |= np.linalg.norm(points - center, axis=1) <= 1.5 * radius
-        around = kept[touching(kept, near)]
-        return count_crossed(points, np.concatenate([around, new])) <= count_crossed(points, around)
+            points = self.vertices[polygon]
+            center = points.mean(axis=0)
+            near += self.tree.query_ball_point(center, 1.5 * np.linalg.norm(points - center, axis=1).max())
+        around = self.touching(np.unique(near), gone)
+        used, faces = np.unique(np.concatenate([around, new]), return_inverse=True)
+        faces = faces.reshape(-1, 3)
+        crossed = count_crossed(self.vertices[used], faces)
+        # Gli incroci che c'erano già non contano.
+        return crossed == 0 or crossed <= count_crossed(self.vertices[used], faces[: len(around)])
 
 
 def reroute(loop: np.ndarray, closed: dict) -> np.ndarray | None:
@@ -450,10 +500,11 @@ def close_holes(mesh: trimesh.Trimesh, holes: list[dict]) -> tuple[trimesh.Trime
                 lost.append(other)
             else:
                 holes[other]["loop_index"] = loop
+    faces = closer.faces
     used = np.zeros(len(closer.vertices), dtype=bool)
-    used[closer.faces] = True
+    used[faces] = True
     number = np.cumsum(used) - 1
     for index in set(range(len(holes))) - set(closed) - set(lost):
         holes[index]["loop_index"] = number[holes[index]["loop_index"]]
-    vertices, faces = compact(closer.vertices, closer.faces)
+    vertices, faces = compact(closer.vertices, faces)
     return trimesh.Trimesh(vertices, faces, process=False), closed, failed, lost

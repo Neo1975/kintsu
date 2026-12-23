@@ -12,7 +12,6 @@ import numpy as np
 from meshclean.core import decimate, diagnose, io, repair, report, voxel
 from meshclean.core.deviation import Reference
 from meshclean.core.errors import MeshcleanError
-from meshclean.core.holes import match_holes
 from meshclean.review import data
 
 from .show import diagnosis_warnings, hole_warnings, show_diagnosis, show_holes, show_topology
@@ -32,7 +31,6 @@ TOLERANCE_MM = {
 MAX_CROSSED_RATIO = 1e-4
 # Dopo una passata qualche foro può richiedere una nuova misura.
 MAX_REPAIR_PASSES = 3
-SAME_HOLE_MM = 0.05
 
 
 @dataclass
@@ -115,16 +113,17 @@ def inspect(settings: Settings, session: Session) -> tuple:
         mesh, before["untangled"] = session.timed("incroci", repair.untangle, mesh, *faces)
         if not few:  # solo i vertici strozzati: per il resto serve il voxel
             before["untangled"]["spots_failed"] = bad
-    before.update(session.timed("fori passanti", diagnose.through_holes, mesh, before, settings.hole_limit))
+    choices = settings.path("choices.json")
+    known = data.load_choices(choices, settings.size)
+    before.update(session.timed("fori passanti", diagnose.through_holes, mesh, before, settings.hole_limit, known))
+    applied = data.mark_choices(before["through_hole_list"])
     diagnose.set_verdict(before)
     session.report.update(normalization=cleaning, diagnosis=before)
-    choices = settings.path("choices.json")
-    applied, lost = data.apply_choices(choices, settings.size, before)
     show_diagnosis(before, cleaning)
     if applied:
         print(f"\nRiprese {applied} scelte da {choices}")
-    if lost:
-        session.warn(f"{lost} scelte salvate non corrispondono a nessun foro di questo modello.")
+    if applied < len(known):
+        session.warn(f"{len(known) - applied} scelte salvate non corrispondono a nessun foro di questo modello.")
     for warning in diagnosis_warnings(before):
         session.warn(warning)
     return mesh, before
@@ -132,8 +131,7 @@ def inspect(settings: Settings, session: Session) -> tuple:
 
 def close_chosen(mesh, before: dict, limit_mm: float) -> tuple:
     """Chiude i fori da chiudere. Restituisce la mesh, i fori rimasti e quelli chiusi."""
-    known = before["through_hole_list"]
-    holes = [dict(hole) for hole in known]
+    holes = [dict(hole) for hole in before["through_hole_list"]]
     done = []
     for _ in range(MAX_REPAIR_PASSES):
         mesh, closed, failed, lost = repair.close_holes(mesh, holes)
@@ -144,10 +142,10 @@ def close_chosen(mesh, before: dict, limit_mm: float) -> tuple:
             break
         # Le facce nuove hanno spostato qualche anello: si misura di nuovo quello che resta.
         info = diagnose.topology(mesh)
-        holes = diagnose.through_holes(mesh, info, limit_mm)["through_hole_list"]
-        for hole, index in zip(holes, match_holes(known, holes, SAME_HOLE_MM)):
-            if index is not None:
-                hole["defect"] = known[index]["defect"]
+        known = [hole for index, hole in enumerate(holes) if index not in closed]
+        holes = diagnose.through_holes(mesh, info, limit_mm, known)["through_hole_list"]
+        for hole in holes:
+            hole.pop("known", None)
         closed = []
     left = [hole for index, hole in enumerate(holes) if index not in closed]
     for hole in left:

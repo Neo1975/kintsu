@@ -175,14 +175,19 @@ def add_walls(vertices: np.ndarray, faces: np.ndarray, holes: list[dict]) -> Non
         hole["wall_mm"] = float(smooth) if np.isfinite(smooth) else None
 
 
-def through_holes(mesh: trimesh.Trimesh, info: dict, limit_mm: float) -> dict:
-    """Misura i fori passanti contati in info. Quelli fino alla soglia sono da chiudere."""
+def through_holes(mesh: trimesh.Trimesh, info: dict, limit_mm: float, known: list[dict] = ()) -> dict:
+    """Misura i fori passanti contati in info. Quelli fino alla soglia sono da chiudere.
+
+    I fori già in known tengono la decisione presa allora: il loro "known" ne dà la posizione.
+    """
     count = info["through_holes"] or 0
     vertices, faces = as_arrays(mesh)
-    measured = measure_holes(vertices, faces, count)
+    measured = measure_holes(vertices, faces, count, known)
     add_walls(vertices, faces, measured["holes"])
     for hole in measured["holes"]:
         hole["small"] = hole["defect"] = hole["diameter_mm"] <= limit_mm
+        if hole.get("known") is not None:
+            hole["defect"] = known[hole["known"]]["defect"]
     return {
         "through_hole_limit_mm": limit_mm,
         "unmeasured_through_holes": count - measured["located"],

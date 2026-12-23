@@ -90,7 +90,7 @@ Con `--diagnose` si apre prima di riparare: scegli i fori e poi premi «Ripara»
 - **Dopo la riparazione** mostra il risultato e l'elenco dei fori chiusi: un clic porta sul punto riparato. Se è servito il voxel remesh la vista si chiama **Dopo il voxel**: distingue i fori già presenti nell'originale da quelli creati dal voxel remesh.
 - **Ho finito** chiude la revisione. Anche `Ctrl+C` nel prompt va bene: ogni scelta è già salvata.
 
-Le scelte stanno in `out\drago_choices.json` e valgono anche per le esecuzioni successive, pure con un `--size` diverso.
+Le scelte stanno in `out\drago_choices.json` e valgono anche per le esecuzioni successive, pure con un `--size` diverso. Un foro si riconosce dal tunnel in cui sta, anche se il suo punto più stretto viene misurato altrove.
 
 La pagina legge i dati da `out\drago_review`, che può pesare qualche centinaio di MB e si può cancellare. Finché c'è, la pagina si riapre subito, senza rifare la diagnosi:
 
@@ -144,7 +144,7 @@ Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indica
 | spessore | stima su 200.000 punti, lungo la normale interna. Punte e bordi affilati risultano sempre sottili |
 | facce degeneri | triangoli ad area quasi nulla. Vengono contati e non tolti, perché toglierli aprirebbe un buco |
 
-Di ogni foro passante si misura il punto più stretto:
+Di ogni foro passante si misura il punto più stretto, cercato lungo il tunnel fino a 15 mm per lato:
 
 - **diametro**: quello del cerchio con lo stesso perimetro;
 - **larghezza**: il lato corto, utile per le fessure;

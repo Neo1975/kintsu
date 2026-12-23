@@ -10,6 +10,7 @@ from unittest import mock
 
 import numpy as np
 from trimesh.creation import icosphere
+from trimesh.util import concatenate
 
 from meshclean.cli.main import main
 from meshclean.cli.job import rebuild
@@ -20,9 +21,9 @@ from meshclean.review.server import ReviewServer
 from tests.shapes import ball_with_handles, drilled_plate, from_distance
 
 
-def inspect(mesh):
+def inspect(mesh, known=()):
     info = diagnose.topology(mesh)
-    info.update(diagnose.through_holes(mesh, info, 1.0))
+    info.update(diagnose.through_holes(mesh, info, 1.0, known))
     return info
 
 
@@ -67,19 +68,39 @@ class CompareTest(unittest.TestCase):
 
 class ChoicesTest(unittest.TestCase):
     def test_choices_are_found_again_even_at_another_size(self):
-        info = inspect(drilled_plate([(-8, 2, 0.8), (3, 0, 4)]))
-        info.update(non_orientable_shells=0, self_intersecting_faces=0, inner_shells=0)
+        mesh = drilled_plate([(-8, 2, 0.8), (3, 0, 4)])
+        holes = inspect(mesh)["through_hole_list"]
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "c.json"
-            self.assertEqual(data.apply_choices(path, 30, info), (0, 0))
-            wanted = [{**hole, "defect": not hole["defect"], "chosen": True} for hole in info["through_hole_list"]]
+            self.assertEqual(data.load_choices(path, 30), [])
+            wanted = [{**hole, "defect": not hole["defect"], "chosen": True} for hole in holes]
             data.save_choices(path, 60, [{**hole, "center_mm": [2 * x for x in hole["center_mm"]], "diameter_mm": 2 * hole["diameter_mm"]} for hole in wanted])
-            self.assertEqual(data.apply_choices(path, 30, info), (2, 0))
+            info = inspect(mesh, data.load_choices(path, 30))
+            self.assertEqual(data.mark_choices(info["through_hole_list"]), 2)
             self.assertEqual([hole["defect"] for hole in info["through_hole_list"]], [False, True])
+            info.update(non_orientable_shells=0, self_intersecting_faces=0, inner_shells=0)
+            diagnose.set_verdict(info)
             self.assertEqual(info["defects"], ["1 fori passanti da chiudere"])
             path.write_text("{")
             with self.assertRaises(MeshcleanError):
-                data.apply_choices(path, 30, info)
+                data.load_choices(path, 30)
+
+    def test_choice_survives_when_the_hole_was_measured_elsewhere_in_its_tunnel(self):
+        # Due tunnel vicini lunghi 6 mm: le scelte furono salvate a 5 mm dagli anelli di oggi.
+        # Al centro di uno galleggia una briciola.
+        crumb = icosphere(1, 0.2)
+        crumb.apply_translation([-2, 0, 2.5])
+        other = crumb.copy()
+        other.apply_translation([0, 0, -5])
+        mesh = concatenate([drilled_plate([(-2, 0, 1.6), (0.5, 0, 1.6)], size=(24, 8, 6)), crumb, other])
+        known = []
+        for hole in inspect(mesh)["through_hole_list"]:
+            x, _, z = hole["center_mm"]
+            known.append({"center_mm": [x, 0, 2.5 if z < 0 else -2.5], "diameter_mm": 1.6, "defect": x < -1})
+        known.append({"center_mm": [9, 3, 0], "diameter_mm": 1.6, "defect": True})  # qui non c'è nessun foro
+        again = inspect(mesh, known)["through_hole_list"]
+        self.assertEqual(data.mark_choices(again), 2)
+        self.assertEqual([hole["defect"] for hole in sorted(again, key=lambda hole: hole["center_mm"][0])], [True, False])
 
 
 class LightTest(unittest.TestCase):

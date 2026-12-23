@@ -8,7 +8,7 @@ gli anelli più corti e si tengono i primi. I passaggi:
    ognuno chiude un anello di base (Erickson e Whittlesey, 2005);
 2. ogni spigolo riceve una sigla di bit: lo XOR lungo un anello ne dà la classe, nulla
    se l'anello si può contrarre;
-3. ricerche locali accorciano gli anelli;
+3. ricerche locali accorciano gli anelli, e scorrono i tunnel per trovarne il punto più stretto;
 4. un anello circonda il vuoto se, spostato appena fuori, non si allaccia con nessun
    anello di base.
 """
@@ -17,18 +17,25 @@ import numpy as np
 import igl
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import breadth_first_order, dijkstra, minimum_spanning_tree
-from scipy.spatial import ConvexHull, QhullError
+from scipy.spatial import ConvexHull, QhullError, cKDTree
 
 from .topology import build_edges, corner_fans, cross_products, label_graph, vertex_sum
 
 # Oltre questo numero di fori la misura richiederebbe troppo tempo.
 MAX_HOLES = 500
-# Anello più lungo che una ricerca locale può trovare: nella prima base e in quella finale.
-# Oltre il secondo limite il diametro è una stima per eccesso.
-MAX_ROUGH_MM = 40.0
-MAX_REFINED_MM = 120.0
+# Anello più lungo che una ricerca locale può trovare, un giro dopo l'altro. La prima base usa
+# solo il primo valore. Oltre l'ultimo il diametro è una stima per eccesso.
+REACHES_MM = (40.0, 60.0, 90.0, 120.0)
+# Un anello che si accorcia almeno così tanto si è spostato altrove.
+GOOD_GAIN = 0.98
 SEEDS_PER_LOOP = 6
 ROUGH_SEEDS = 2  # per la prima base, che non serve accorciare fino in fondo
+# Quanto si scorre lungo un tunnel, seguendo quanti anelli, e in quanti passi per giro di anello.
+SLIDE_MM = 15.0
+SLIDE_LOOPS = 2
+SLIDE_STEPS = 4
+# Quanto può cambiare la larghezza di un foro noto, misurata di nuovo nello stesso punto.
+SAME_HOLE_RATIO = 1.3
 # Distanza dalla superficie per la prova di allacciamento, come frazione della diagonale.
 PUSH = 1e-9
 PAIRS_PER_BLOCK = 4_000_000
@@ -55,9 +62,12 @@ class Surface:
         # scipy tratta gli zeri come archi assenti.
         self.lengths = np.maximum(lengths, 1e-9 * lengths.max())
         a, b = self.ends.T
-        self.graph = coo_matrix(
-            (np.r_[self.lengths, self.lengths], (np.r_[a, b], np.r_[b, a])), shape=(count, count)
-        ).tocsr()
+        number = np.arange(1, len(a) + 1)
+        self.graph = coo_matrix((np.r_[number, number], (np.r_[a, b], np.r_[b, a])), shape=(count, count)).tocsr()
+        self.graph_edge = self.graph.data - 1  # lo spigolo di ogni elemento della matrice
+        self.graph.data = self.lengths[self.graph_edge]
+        self.tree = cKDTree(vertices)
+        self.place = np.full(count, -1, dtype=np.int32)  # appoggio per near_graph
         normals = cross_products(vertices, faces)
         normals /= np.maximum(np.linalg.norm(normals, axis=1), np.finfo(float).tiny)[:, None]
         self.face_normals, self.size = normals, np.linalg.norm(np.ptp(vertices, axis=0))
@@ -131,12 +141,14 @@ class Surface:
         values = np.zeros((len(support), self.words), dtype=np.uint64)
         np.bitwise_xor.at(values, (slot, bits // 64), np.uint64(1) << (bits % 64).astype(np.uint64))
         useful = values.any(axis=1)
-        self.support, self.values = support[useful], values[useful]
+        # La riga 0 è la sigla nulla, quella di quasi tutti gli spigoli.
+        self.values = np.concatenate([np.zeros((1, self.words), dtype=np.uint64), values[useful]])
+        self.slot = np.zeros(len(self.ends), dtype=np.int32)
+        self.slot[support[useful]] = np.arange(1, len(self.values))
 
     def marks(self, edges: np.ndarray) -> np.ndarray:
         """Sigla di ogni spigolo."""
-        slot = np.minimum(np.searchsorted(self.support, edges), len(self.support) - 1)
-        return np.where((self.support[slot] == edges)[:, None], self.values[slot], np.uint64(0))
+        return self.values[self.slot[edges]]
 
     def basis_loops(self) -> list[np.ndarray]:
         return [join_paths(self.parent, *self.ends[edge]) for edge in self.generators]
@@ -147,38 +159,52 @@ class Surface:
     def loop_class(self, loop: np.ndarray) -> int:
         return to_int(np.bitwise_xor.reduce(self.marks(self.edge_index(loop, np.roll(loop, -1))), axis=0))
 
+    def near_graph(self, seed: int, radius: float) -> tuple[np.ndarray, csr_matrix, np.ndarray]:
+        """La parte di superficie entro un raggio: vertici, matrice di adiacenza e spigolo di ogni elemento.
+
+        Nessun cammino lungo al massimo radius ne esce. Lavorare su questa parte evita a ogni
+        ricerca un costo proporzionale a tutta la mesh.
+        """
+        if not np.isfinite(radius):
+            return np.arange(self.n), self.graph, self.graph_edge
+        near = np.array(self.tree.query_ball_point(self.vertices[seed], radius * (1 + 1e-9), return_sorted=True), dtype=np.int64)
+        first = self.graph.indptr[near].astype(np.int64)
+        counts = self.graph.indptr[near + 1] - first
+        start = np.r_[0, np.cumsum(counts)]
+        entry = np.repeat(first - start[:-1], counts) + np.arange(start[-1])
+        self.place[near] = np.arange(len(near))
+        column = self.place[self.graph.indices[entry]]
+        self.place[near] = -1
+        inside = column >= 0
+        entry, column = entry[inside], column[inside]
+        start = np.r_[0, np.cumsum(inside)][start]
+        return near, csr_matrix((self.graph.data[entry], column, start), shape=(len(near), len(near))), self.graph_edge[entry]
+
     def short_loops(self, seed: int, radius: float) -> dict[int, np.ndarray]:
         """Anelli non contraibili più corti che passano per un vertice, uno per classe."""
-        distance, parent = dijkstra(self.graph, indices=seed, limit=radius, return_predecessors=True)
-        reached = np.flatnonzero(np.isfinite(distance))
-        # Gli spigoli tra vertici raggiunti, dalle righe della matrice di adiacenza.
-        first, last = self.graph.indptr[reached], self.graph.indptr[reached + 1]
-        counts = last - first
-        source = np.repeat(reached, counts)
-        target = self.graph.indices[np.repeat(first - np.r_[0, np.cumsum(counts)[:-1]], counts) + np.arange(counts.sum())]
-        keep = (source < target) & np.isfinite(distance[target])
-        source, target = source[keep].astype(np.int64), target[keep].astype(np.int64)
-        edge = self.edge_index(source, target)
+        near, graph, graph_edge = self.near_graph(seed, radius)
+        root = int(np.searchsorted(near, seed))
+        distance, parent = dijkstra(graph, indices=root, limit=radius, return_predecessors=True)
+        reached = np.isfinite(distance)
+        source, target = np.repeat(np.arange(len(near)), np.diff(graph.indptr)), graph.indices
         # Classe del cammino dal seme a ogni vertice, raddoppiando il salto a ogni giro.
-        local = np.full(len(reached), 0)
-        up = parent[reached]
-        root = np.searchsorted(reached, seed)
-        has_parent = up >= 0
-        local[has_parent] = np.searchsorted(reached, up[has_parent])
-        local[~has_parent] = root
-        total = np.zeros((len(reached), self.words), dtype=np.uint64)
-        total[has_parent] = self.marks(self.edge_index(reached[has_parent], up[has_parent].astype(np.int64)))
-        while (local != root).any():
-            total ^= total[local]
-            local = local[local]
-        closed = self.marks(edge) ^ total[np.searchsorted(reached, source)] ^ total[np.searchsorted(reached, target)]
+        total = np.zeros((len(near), self.words), dtype=np.uint64)
+        step = np.flatnonzero(parent[target] == source)
+        total[target[step]] = self.marks(graph_edge[step])
+        jump = np.where(parent >= 0, parent, root)
+        while (jump != root).any():
+            total ^= total[jump]
+            jump = jump[jump]
+        keep = np.flatnonzero((source < target) & reached[source] & reached[target])
+        source, target, edge = source[keep], target[keep], graph_edge[keep]
+        closed = self.marks(edge) ^ total[source] ^ total[target]
         useful = np.flatnonzero(closed.any(axis=1))
         around = distance[source[useful]] + distance[target[useful]] + self.lengths[edge[useful]]
+        useful = useful[np.argsort(around)]
         found = {}
-        for i in useful[np.argsort(around)]:
-            name = to_int(closed[i])
-            if name not in found:
-                found[name] = join_paths(parent, source[i], target[i])
+        # Di ogni classe conta il primo spigolo, cioè quello che chiude l'anello più corto.
+        for i in useful[np.sort(np.unique(closed[useful], axis=0, return_index=True)[1])] if len(useful) else ():
+            found[to_int(closed[i])] = near[join_paths(parent, source[i], target[i])]
         return found
 
 
@@ -211,10 +237,10 @@ def reduce(value: int, pivots: dict[int, int]) -> int:
     return 0
 
 
-def pick_basis(pool: dict[int, tuple[float, np.ndarray]], accepts=lambda name: True) -> list[int]:
-    """Le classi indipendenti con gli anelli più corti."""
+def pick_basis(pool: dict[int, tuple[float, np.ndarray]], accepts=lambda name: True, first=()) -> list[int]:
+    """Le classi indipendenti con gli anelli più corti, dopo quelle da tenere per prime."""
     pivots, chosen = {}, []
-    for name in sorted(pool, key=lambda name: pool[name][0]):
+    for name in [*first, *sorted(pool, key=lambda name: pool[name][0])]:
         if accepts(name) and (rest := reduce(name, pivots)):
             pivots[rest.bit_length()] = rest
             chosen.append(name)
@@ -244,21 +270,57 @@ def in_span(names: list[int], members: list[int]) -> bool:
     return reduce(total, pivots) == 0
 
 
-def tighten(surface: Surface, pool: dict, accepts=lambda name: True, rough: bool = False) -> list[int]:
-    """Accorcia gli anelli finché la base non cambia più."""
-    searched = set()
-    while True:
-        basis = pick_basis(pool, accepts)
-        waiting = [name for name in basis if (name, pool[name][0]) not in searched]
-        if rough:
-            waiting = [name for name in waiting if pool[name][0] <= MAX_ROUGH_MM]
-        if not waiting:
-            return basis
-        for name in waiting:
-            length, loop = pool[name]
-            searched.add((name, length))
-            for seed in spread(loop, ROUGH_SEEDS if rough else SEEDS_PER_LOOP):
-                add_loops(surface, pool, seed, min(pool[name][0], MAX_REFINED_MM) / 2 * 1.0001)
+def tighten(surface: Surface, pool: dict, searched: set, accepts=lambda name: True, first=(), rough: bool = False) -> list[int]:
+    """Accorcia gli anelli finché la base non cambia più. searched ricorda le ricerche già fatte."""
+    # Le ricerche ampie costano molto: prima si accorcia quello che si può con quelle vicine.
+    for reach in REACHES_MM[:1] if rough else REACHES_MM:
+        while True:
+            basis = pick_basis(pool, accepts, first)
+            waiting = [name for name in basis if (name, pool[name][0], min(pool[name][0], reach)) not in searched]
+            if rough:
+                waiting = [name for name in waiting if pool[name][0] <= reach]
+            if not waiting:
+                break
+            for name in waiting:
+                length, loop = pool[name]
+                for seed in spread(loop, ROUGH_SEEDS if rough else SEEDS_PER_LOOP):
+                    add_loops(surface, pool, seed, min(pool[name][0], reach) / 2 * 1.0001)
+                    if pool[name][0] < GOOD_GAIN * length:
+                        break  # l'anello si è spostato: meglio cercare attorno a quello nuovo
+                else:
+                    searched.add((name, length, min(length, reach)))
+                if length > reach:
+                    break  # con quello che si è trovato, forse gli altri anelli lunghi non servono più
+    return basis
+
+
+def slide(surface: Surface, pool: dict, names: list[int], loops: list[np.ndarray]) -> None:
+    """Cerca il punto più stretto lungo il tunnel di ogni foro, partendo dall'anello già trovato.
+
+    Un tunnel lungo può avere più strozzature. loops è una base completa: almeno un suo anello
+    attraversa quello del foro, quindi ne percorre il tunnel e indica dove cercare.
+    """
+    lengths = [surface.length(loop) for loop in loops]
+    for name in names:
+        searched = set()
+        while pool[name][0] <= REACHES_MM[0]:
+            length, ring = pool[name]
+            seeds = []
+            crossing = [i for i in np.argsort(lengths) if np.isin(loops[i], ring).any()][:SLIDE_LOOPS]
+            for i in crossing:
+                loop = loops[i]
+                along = np.r_[0, np.cumsum(surface.lengths[surface.edge_index(loop, np.roll(loop, -1))])]
+                away = np.abs(along[:-1, None] - along[:-1][np.isin(loop, ring)]).T
+                near = np.minimum(away, along[-1] - away).min(axis=0) <= SLIDE_MM
+                # Un vertice per ogni tratto: tra due vicini una strozzatura non si nasconde.
+                piece = (along[:-1] / (length / SLIDE_STEPS)).astype(int)
+                seeds += loop[near & np.r_[True, np.diff(piece) > 0]].tolist()
+            for seed in seeds:
+                if (seed, length) not in searched:
+                    searched.add((seed, length))
+                    add_loops(surface, pool, seed, pool[name][0] / 2 * 1.0001)
+            if pool[name][0] == length:
+                break
 
 
 def crossing_parity(upper: list[np.ndarray], lower: list[np.ndarray]) -> np.ndarray:
@@ -274,30 +336,33 @@ def crossing_parity(upper: list[np.ndarray], lower: list[np.ndarray]) -> np.ndar
 
     p, d, owner_p = segments(upper)
     q, e, owner_q = segments(lower)
-    # Ordinati lungo X, i segmenti che si possono incrociare sono vicini in elenco.
-    left = np.minimum(q[:, 0], q[:, 0] + e[:, 0])
-    order = np.argsort(left)
-    q, e, owner_q, left = q[order], e[order], owner_q[order], left[order]
-    first = np.searchsorted(left, np.minimum(p[:, 0], p[:, 0] + d[:, 0]) - np.abs(e[:, 0]).max(), side="left")
-    counts = np.searchsorted(left, np.maximum(p[:, 0], p[:, 0] + d[:, 0]), side="right") - first
+    # Due segmenti che si incrociano hanno i punti medi vicini: basta guardare le celle attorno.
+    side = (np.linalg.norm(d[:, :2], axis=1).max() + np.linalg.norm(e[:, :2], axis=1).max()) / 2 * (1 + 1e-9)
+    low = np.minimum(p[:, :2].min(axis=0), q[:, :2].min(axis=0)) - 2 * side
+    cell_p, cell_q = (((start + span / 2)[:, :2] - low) // side for start, span in ((p, d), (q, e)))
+    rows = max(cell_p[:, 1].max(), cell_q[:, 1].max()) + 3
+    key_p, key_q = cell_p @ [rows, 1], cell_q @ [rows, 1]
+    order = np.argsort(key_q, kind="stable")
+    q, e, owner_q, key_q = q[order], e[order], owner_q[order], key_q[order]
     result = np.zeros((len(upper), len(lower)), dtype=np.int64)
-    limits = np.searchsorted(np.cumsum(counts), np.arange(0, counts.sum() + PAIRS_PER_BLOCK, PAIRS_PER_BLOCK))
-    for start, stop in zip(limits[:-1], np.maximum(limits[1:], limits[:-1])):
-        stop = len(p) if stop >= len(p) - 1 else stop
-        count = counts[start:stop]
-        i = np.repeat(np.arange(start, stop), count)
-        j = np.arange(count.sum()) + np.repeat(first[start:stop] - np.r_[0, np.cumsum(count)[:-1]], count)
-        gap = q[j, :2] - p[i, :2]
-        cross = d[i, 0] * e[j, 1] - d[i, 1] * e[j, 0]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            t = (gap[:, 0] * e[j, 1] - gap[:, 1] * e[j, 0]) / cross
-            u = (gap[:, 0] * d[i, 1] - gap[:, 1] * d[i, 0]) / cross
-        hit = np.flatnonzero((t >= 0) & (t < 1) & (u >= 0) & (u < 1))
-        i, j, t, u = i[hit], j[hit], t[hit], u[hit]
-        above = p[i, 2] + t * d[i, 2] > q[j, 2] + u * e[j, 2]
-        np.add.at(result, (owner_p[i[above]], owner_q[j[above]]), 1)
-        if stop == len(p):
-            break
+    for column in (-1, 0, 1):
+        first = np.searchsorted(key_q, key_p + column * rows - 1, side="left")
+        counts = np.searchsorted(key_q, key_p + column * rows + 1, side="right") - first
+        # A blocchi, per non riempire la memoria se gli spigoli sono molto lunghi.
+        block = np.cumsum(counts) // PAIRS_PER_BLOCK
+        for some in np.split(np.arange(len(p)), np.flatnonzero(np.diff(block)) + 1):
+            count = counts[some]
+            i = np.repeat(some, count)
+            j = np.arange(count.sum()) + np.repeat(first[some] - np.r_[0, np.cumsum(count)[:-1]], count)
+            gap = q[j, :2] - p[i, :2]
+            cross = d[i, 0] * e[j, 1] - d[i, 1] * e[j, 0]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t = (gap[:, 0] * e[j, 1] - gap[:, 1] * e[j, 0]) / cross
+                u = (gap[:, 0] * d[i, 1] - gap[:, 1] * d[i, 0]) / cross
+            hit = np.flatnonzero((t >= 0) & (t < 1) & (u >= 0) & (u < 1))
+            i, j, t, u = i[hit], j[hit], t[hit], u[hit]
+            above = p[i, 2] + t * d[i, 2] > q[j, 2] + u * e[j, 2]
+            np.add.at(result, (owner_p[i[above]], owner_q[j[above]]), 1)
     return result & 1
 
 
@@ -310,32 +375,29 @@ def outer_curve(surface: Surface, loop: np.ndarray) -> np.ndarray:
     sulle pieghe strette.
     """
     vertices, faces = surface.vertices, surface.faces
-    points, normals = [], []
-
-    def add(a, b, share):
-        normal = surface.face_normals[surface.edge_faces[surface.edge_index(a, b)]].sum(axis=0)
-        points.append((1 - share) * vertices[a] + share * vertices[b])
-        normals.append(normal)
 
     def left_of(a, b):
-        """Terzo vertice della faccia che percorre lo spigolo da a verso b."""
-        for face in surface.edge_faces[surface.edge_index(a, b)]:
-            corners = faces[face].tolist()
-            place = corners.index(a)
-            if corners[(place + 1) % 3] == b:
-                return corners[(place + 2) % 3]
-        raise ValueError("superficie non orientata")
+        """Terzo vertice della faccia che percorre ogni spigolo da a verso b."""
+        corners = faces[surface.edge_faces[surface.edge_index(a, b)]]
+        forward = (corners == a[:, None, None]) & (np.roll(corners, -1, axis=2) == b[:, None, None])
+        if not forward.any(axis=(1, 2)).all():
+            raise ValueError("superficie non orientata")
+        return np.roll(corners, 1, axis=2)[forward]
 
-    loop = loop.tolist()
-    for before, vertex, after in zip(loop, loop[1:] + loop[:1], loop[2:] + loop[:2]):
-        add(before, vertex, 0.5)
-        side = left_of(before, vertex)
-        while side != after:  # gira attorno al vertice fino al lato successivo dell'anello
-            add(vertex, side, 0.3)
-            side = left_of(side, vertex)
-    normals = np.array(normals)
+    # Per ogni vertice dell'anello: il punto a metà del lato che ci arriva, poi il giro attorno
+    # al vertice fino al lato successivo. Tutti i vertici avanzano insieme, un passo per volta.
+    here, vertex, after = np.arange(len(loop)), np.roll(loop, -1), np.roll(loop, -2)
+    side = left_of(loop, vertex)
+    pieces = [(here, loop, vertex, 0.5)]
+    while (going := side != after[here]).any():
+        here, side = here[going], side[going]
+        pieces.append((here, vertex[here], side, 0.3))
+        side = left_of(side, vertex[here])
+    order = np.argsort(np.concatenate([where for where, *_ in pieces]), kind="stable")
+    points = np.concatenate([(1 - share) * vertices[a] + share * vertices[b] for _, a, b, share in pieces])[order]
+    normals = np.concatenate([surface.face_normals[surface.edge_faces[surface.edge_index(a, b)]].sum(axis=1) for _, a, b, _ in pieces])[order]
     normals /= np.maximum(np.linalg.norm(normals, axis=1), np.finfo(float).tiny)[:, None]
-    return np.array(points) + PUSH * surface.size * normals
+    return points + PUSH * surface.size * normals
 
 
 def linking(surface: Surface, loops: list[np.ndarray], outer: list[np.ndarray]) -> list[int]:
@@ -402,13 +464,14 @@ def describe(points: np.ndarray) -> dict:
     }
 
 
-def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dict:
+def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int, known: list[dict] = ()) -> dict:
     """Misura i fori passanti di una mesh chiusa e manifold, dal più stretto.
 
     located conta i fori trovati: se è minore di expected, l'elenco è incompleto.
     reliable è falso se la prova di allacciamento non torna, di solito perché la
     superficie attraversa sé stessa.
     Ogni foro porta con sé anche i punti dell'anello e le normali della superficie lì.
+    Se si passano dei fori già noti, "known" dice a quale corrisponde ogni foro, o None.
     """
     if expected == 0 or expected > MAX_HOLES:
         return {"located": 0, "reliable": True, "holes": [], "frame": None}
@@ -417,7 +480,7 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dic
     for loop in surface.basis_loops():
         pool[surface.loop_class(loop)] = (surface.length(loop), loop)
     # I giri lunghi attorno al materiale non servono: qui basta una base qualunque.
-    basis = tighten(surface, pool, rough=True)
+    basis = tighten(surface, pool, set(), rough=True)
     loops = [pool[name][1] for name in basis]
     outer = [outer_curve(surface, loop) @ TURN for loop in loops]
     rows = linking(surface, loops, outer)
@@ -430,11 +493,12 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dic
                 total ^= row
         return total == 0
 
-    chosen = tighten(surface, pool, surrounds_void)
+    searched = set()
+    chosen = tighten(surface, pool, searched, surrounds_void)
     combinations = null_combinations(rows)
     # Qualche foro compare solo come combinazione di anelli: si cerca attorno a quelli,
     # prima vicino e poi, per i fori più larghi, su tutta la superficie.
-    for radius, seeds in ((MAX_ROUGH_MM / 2, SEEDS_PER_LOOP), (np.inf, 1)):
+    for radius, seeds in ((REACHES_MM[0] / 2, SEEDS_PER_LOOP), (np.inf, 1)):
         if len(chosen) >= expected:
             break
         for recipe in combinations:
@@ -444,12 +508,19 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dic
                     break
                 for seed in spread(pool[name][1], seeds):
                     add_loops(surface, pool, seed, radius)
-        chosen = tighten(surface, pool, surrounds_void)
+        chosen = tighten(surface, pool, searched, surrounds_void)
+    known_as = recognize(surface, pool, surrounds_void, known)
+    if known_as:
+        chosen = tighten(surface, pool, searched, surrounds_void, known_as)
+    slide(surface, pool, chosen, loops)
+    chosen = tighten(surface, pool, searched, surrounds_void, known_as)
     holes = []
     for name in chosen[:expected]:
         length, loop = pool[name]
         points = surface.vertices[loop]
         holes.append({**describe(points), "loop_mm": length, "loop": points, "loop_index": loop, "loop_normals": surface.normals[loop]})
+        if known:
+            holes[-1]["known"] = known_as.get(name)
     holes.sort(key=lambda hole: hole["diameter_mm"])
     # Quanto serve a trace_holes per riconoscere questi fori in una versione rielaborata.
     frame = {
@@ -458,6 +529,39 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int) -> dic
         "face_component": surface.component[surface.faces[:, 0]].astype(np.int32),
     }
     return {"located": len(holes), "reliable": len(combinations) == expected, "holes": holes, "frame": frame}
+
+
+def recognize(surface: Surface, pool: dict, accepts, known: list[dict]) -> dict[int, int]:
+    """Classi dei fori noti, dalla più sicura, con la loro posizione in known.
+
+    Il punto più stretto di un tunnel può essere stato misurato altrove lungo lo stesso tunnel.
+    Perciò si cerca un anello dove stava quello noto e se ne prende la classe. In un tunnel
+    ramificato la base può contenere altri anelli: dare la precedenza a queste classi fa sì
+    che un foro già visto resti lo stesso foro.
+    """
+    # Dentro un tunnel può galleggiare una briciola: contano solo i pezzi che hanno dei fori.
+    pierced = np.unique(surface.component[[loop[0] for _, loop in pool.values()]])
+    pairs = []
+    for index, hole in enumerate(known):
+        center, size = np.asarray(hole["center_mm"], dtype=float), max(hole["diameter_mm"], 1e-6 * surface.size)
+        near = np.array(surface.tree.query_ball_point(center, size), dtype=np.int64)
+        near = near[np.argsort(np.linalg.norm(surface.vertices[near] - center, axis=1))]
+        seeds = [near[surface.component[near] == piece][:30:10] for piece in pierced]
+        for seed in np.concatenate(seeds).tolist():
+            for name, loop in surface.short_loops(seed, SAME_HOLE_RATIO * np.pi * size / 2).items():
+                found = describe(surface.vertices[loop])
+                away = np.linalg.norm(np.subtract(found["center_mm"], center)) / size
+                change = abs(np.log(max(found["diameter_mm"], 1e-6 * surface.size) / size))
+                if away <= 1 and change <= np.log(SAME_HOLE_RATIO) and accepts(name):
+                    pairs.append((away + change, index, name))
+                    length = surface.length(loop)
+                    if name not in pool or length < pool[name][0]:
+                        pool[name] = (length, loop)
+    result = {}
+    for _, index, name in sorted(pairs):
+        if name not in result and index not in result.values():
+            result[name] = index
+    return result
 
 
 def trace_holes(vertices: np.ndarray, faces: np.ndarray, frame: dict | None, holes: list[dict], depth_mm: float) -> list[bool]:
@@ -485,25 +589,4 @@ def trace_holes(vertices: np.ndarray, faces: np.ndarray, frame: dict | None, hol
         nearest = np.asarray(tree.squared_distance(vertices, faces, inner[:1])[1]).ravel()[0]
         same = np.flatnonzero(frame["component"] == frame["face_component"][nearest])
         result.append(len(same) > 0 and bool(crossing_parity([frame["outer"][i] for i in same], [inner @ TURN]).any()))
-    return result
-
-
-def match_holes(known: list[dict], found: list[dict], tolerance_mm: float) -> list[int | None]:
-    """Per ogni foro trovato, la posizione in known dello stesso foro, o None se non c'è.
-
-    Due fori sono lo stesso se stanno nello stesso punto e hanno più o meno lo stesso diametro.
-    """
-    result = [None] * len(found)
-    if not known or not found:
-        return result
-    centers = [np.array([hole["center_mm"] for hole in group]) for group in (known, found)]
-    sizes = [np.array([hole["diameter_mm"] for hole in group]) for group in (known, found)]
-    distance = np.linalg.norm(centers[0][:, None] - centers[1][None], axis=2)
-    small, large = np.minimum.outer(*sizes), np.maximum.outer(*sizes)
-    same = (distance <= np.maximum(tolerance_mm, 0.25 * small)) & (large - small <= np.maximum(tolerance_mm, 0.3 * large))
-    taken = set()
-    for i, j in sorted(zip(*np.nonzero(same)), key=lambda pair: distance[pair]):
-        if i not in taken and result[j] is None:
-            taken.add(i)
-            result[j] = int(i)
     return result

@@ -1,6 +1,7 @@
 """Misura dei fori passanti su forme dai diametri noti."""
 
 import unittest
+from unittest import mock
 
 import numpy as np
 import trimesh
@@ -8,6 +9,7 @@ from trimesh.creation import icosphere, torus
 from trimesh.util import concatenate
 
 from meshclean.core import diagnose
+from meshclean.core.holes import Surface
 from tests.shapes import drilled_plate, from_distance
 
 
@@ -32,6 +34,27 @@ class HolesTest(unittest.TestCase):
         first = result["through_hole_list"][0]
         np.testing.assert_allclose(first["center_mm"][:2], [-12, 0], atol=0.05)
         self.assertAlmostEqual(abs(first["axis"][2]), 1, delta=0.01)
+
+    def test_narrowest_point_of_a_tunnel_with_several_necks(self):
+        # Tre strozzature lungo un tunnel di 16 mm: 1,4 mm, 1,2 mm e 1,0 mm.
+        def distance(x, y, z):
+            radius = 1.2 - sum((1.2 - size / 2) * np.exp(-(((z - at) / 1.2) ** 2)) for at, size in ((-6, 1.4), (0, 1.2), (6, 1.0)))
+            return np.maximum(np.max([abs(x) - 5, abs(y) - 5, abs(z) - 8], axis=0), 0.8 * (radius - np.hypot(x, y)))
+
+        result = self.assert_diameters(from_distance(distance, [-5, -5, -8], [5, 5, 8], 0.1), [1.0])
+        self.assertAlmostEqual(result["through_hole_list"][0]["center_mm"][2], 6, delta=0.3)
+
+    def test_local_search_finds_the_same_loops_as_a_global_one(self):
+        mesh = drilled_plate([(-8, 2, 0.8), (-3, -1, 1.2), (3, 0, 4)])
+        surface = Surface(np.asarray(mesh.vertices, dtype=float), np.asarray(mesh.faces, dtype=np.int64))
+        whole = (np.arange(surface.n), surface.graph, surface.graph_edge)
+        for hole in measure(mesh)[1]["through_hole_list"]:
+            seed, radius = int(hole["loop_index"][0]), 0.6 * hole["loop_mm"]
+            near = surface.short_loops(seed, radius)
+            with mock.patch.object(surface, "near_graph", return_value=whole):
+                far = surface.short_loops(seed, radius)
+            self.assertGreater(len(near), 0)
+            self.assertEqual({name: loop.tolist() for name, loop in near.items()}, {name: loop.tolist() for name, loop in far.items()})
 
     def test_no_holes(self):
         self.assertEqual(measure(icosphere(3, 5))[1]["through_hole_list"], [])
