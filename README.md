@@ -2,7 +2,7 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M5, senza la decimazione planare.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza, segnala le zone troppo sottili e scrive un STL o un 3MF in mm e un rapporto JSON. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
+**Stato: fase M5, senza la decimazione planare.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza, segnala le zone troppo sottili e scrive un STL o un 3MF in mm e un rapporto JSON. Per la scultura prepara invece due OBJ, ma non fa ancora la base a quad (M6). Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
 Non sceglie ancora da solo il lato del voxel.
 
 ## Installazione su Windows 11
@@ -65,14 +65,15 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 
 | Opzione | Significato |
 | --- | --- |
-| `--size` | lato maggiore del modello finito, in mm. Obbligatoria |
+| `--size` | lato maggiore del modello finito, in mm. Obbligatoria per la stampa |
+| `--target` | `print` (predefinito) o `sculpt`: vedi [Scultura](#scultura) |
 | `--diagnose` | solo diagnosi e rapporto |
 | `--review` | alla fine apre la pagina di revisione nel browser |
 | `--process` | `resin` (predefinito) o `filament`: spessore minimo segnalato, 0,6 o 1,0 mm |
 | `--min-thickness` | lo spessore minimo in mm, al posto di `--process` |
 | `--quality` | `draft`, `standard` (predefinito) o `detailed`: quanto può scostarsi la superficie quando si riducono le facce |
 | `--tolerance` | lo scostamento ammesso in mm, al posto di `--quality` |
-| `--faces` | numero di facce finale, al posto della tolleranza |
+| `--faces` | numero di facce finale, al posto della tolleranza. Per la scultura è quello della copia leggera |
 | `--no-decimate` | non riduce le facce |
 | `--flatten` | `planes` spiana le zone piane, `all` toglie le ondulazioni anche da quelle curve. Senza, la superficie non viene spianata |
 | `--flatten-limit` | spostamento massimo della spianatura in mm. Predefinito 0,2 |
@@ -156,6 +157,26 @@ Dove la riduzione crea un difetto, per esempio tra due pareti quasi a contatto o
 Se nessun tentativo è buono, il file resta con tutte le facce e il programma lo segnala.
 
 Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indicato anche lo scostamento totale, voxel ed eventuale spianatura compresi.
+
+## Scultura
+
+```bat
+python -m meshclean "C:\percorso\drago.glb" --target sculpt
+```
+
+La mesh viene riparata come per la stampa, poi si salvano due OBJ:
+
+- `out\drago_reference.obj`: il modello pulito a piena risoluzione, con tutto il dettaglio;
+- `out\drago_light.obj`: una copia da circa 150.000 triangoli, chiusa e con gli stessi fori, su cui fare i quad. Con `--no-decimate` non viene scritta.
+
+`--size` è facoltativa: senza, il lato maggiore diventa 100 mm e la tolleranza lo 0,1% della diagonale. I limiti in mm, come quello dei fori, valgono per quella grandezza.
+
+La base a quad per ora si fa in Blender (passaggi non ancora provati con questi file):
+
+1. Importa i due OBJ con le opzioni predefinite: risultano dritti e sovrapposti.
+2. Seleziona la copia leggera. In «Object Data», «Remesh», scegli «Quad» e lancia «QuadriFlow Remesh» con 10-50 mila facce.
+3. Aggiungi il modificatore «Multiresolution» e suddividi finché le facce sono circa quante quelle del riferimento.
+4. Aggiungi «Shrinkwrap» con il riferimento come bersaglio e applicalo: il dettaglio passa sulla base a quad.
 
 ## Come leggere la diagnosi
 

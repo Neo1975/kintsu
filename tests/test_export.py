@@ -1,4 +1,4 @@
-"""Il 3MF contiene gli stessi vertici e le stesse facce della mesh controllata."""
+"""I file scritti contengono gli stessi vertici e le stesse facce della mesh controllata."""
 
 import contextlib
 import io
@@ -14,8 +14,7 @@ import numpy as np
 from trimesh.creation import box, icosphere
 
 from meshclean.cli.main import main
-from meshclean.core import threemf
-from meshclean.core.io import save_mesh
+from meshclean.core import export
 
 CORE = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
 
@@ -36,9 +35,9 @@ class ThreemfTest(unittest.TestCase):
     def test_same_mesh(self):
         ball = icosphere(3, 7.123456)
         ball.apply_translation((1 / 3, -40, 1e-7))
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(threemf, "XML_ROWS", 100):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(export, "ROWS", 100):
             path = Path(folder) / "nuova" / "palla.3mf"
-            save_mesh(ball, path)
+            export.save_mesh(ball, path)
             unit, vertices, faces, placed = read_3mf(path)
         self.assertEqual(unit, "millimeter")
         np.testing.assert_array_equal(vertices, ball.vertices.astype(np.float32))

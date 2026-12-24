@@ -1,4 +1,4 @@
-"""Lettura dei file, normalizzazione e scrittura di STL e 3MF."""
+"""Lettura dei file, normalizzazione e mappa a colori."""
 
 from pathlib import Path
 
@@ -7,7 +7,6 @@ import trimesh
 
 from .errors import MeshcleanError
 from .orient import orient
-from .threemf import save_3mf
 from .topology import compact
 
 # Distanza di saldatura, come frazione della diagonale.
@@ -98,16 +97,6 @@ def normalize(mesh: trimesh.Trimesh, size_mm: float, up: str = "y") -> tuple[tri
     }
     # Precisione dell'STL: così i controlli valgono anche per il file scritto.
     return trimesh.Trimesh(((vertices - origin) * scale).astype(np.float32), faces, process=False), metrics
-
-
-def save_mesh(mesh: trimesh.Trimesh, path: Path) -> None:
-    """Scrive un STL binario o un 3MF, secondo l'estensione."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.suffix == ".3mf":
-        save_3mf(mesh, path)
-    else:
-        mesh.export(path, file_type="stl")
 
 
 def shift_colors(shift: np.ndarray, full_mm: float) -> np.ndarray:

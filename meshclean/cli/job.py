@@ -1,4 +1,4 @@
-"""Le fasi dopo la diagnosi: riparazione, eventuale voxel remesh, file da stampare, rapporto e pagina."""
+"""Le fasi dalla diagnosi ai file per la stampa o la scultura, con rapporto e pagina."""
 
 import copy
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from meshclean.core import decimate, diagnose, fill, flatten, io, repair, report, thickness, voxel
+from meshclean.core import decimate, diagnose, export, fill, flatten, io, repair, report, thickness, voxel
 from meshclean.core.deviation import Reference, build_tree
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.holes import describe
@@ -29,6 +29,11 @@ TOLERANCE_MM = {
     "resin": {"draft": 0.10, "standard": 0.05, "detailed": 0.02},
     "filament": {"draft": 0.30, "standard": 0.15, "detailed": 0.10},
 }
+# Per la scultura senza --size: il modello si porta a questo lato, e la tolleranza è una quota della diagonale.
+SCULPT_SIZE_MM = 100.0
+SCULPT_TOLERANCE = 1e-3
+# Triangoli della copia da dare al quad remesh: tra i 100 e i 200 mila delle specifiche.
+SCULPT_FACES = 150_000
 # Quota di facce incrociate che si può lasciare: gli slicer le uniscono. Da tarare.
 MAX_CROSSED_RATIO = 1e-4
 # Dopo una passata qualche foro può richiedere una nuova misura.
@@ -62,6 +67,12 @@ class Settings:
     flatten_limit: float = DEFAULT_FLATTEN_MM
     min_thickness: float | None = None
     format: str = "stl"
+    target: str = "print"  # oppure "sculpt"
+    size_given: bool = True
+
+    @property
+    def sculpt(self) -> bool:
+        return self.target == "sculpt"
 
     @property
     def thickness_mm(self) -> float:
@@ -89,7 +100,7 @@ class Session:
             "input": settings.input,
             "system": platform.platform(),
             "parameters": {
-                "size_mm": settings.size, "process": settings.process, "hole_limit_mm": settings.hole_limit,
+                "target": settings.target, "size_mm": settings.size, "process": settings.process, "hole_limit_mm": settings.hole_limit,
                 "diagnose_only": settings.diagnose_only,
                 "tolerance_mm": settings.tolerance_mm, "faces": settings.faces, "decimate": settings.decimate,
                 "flatten": settings.flatten, "flatten_limit_mm": settings.flatten_limit, "min_thickness_mm": settings.thickness_mm,
@@ -120,6 +131,10 @@ def inspect(settings: Settings, session: Session) -> tuple:
     raw = session.timed("lettura", io.load, path)
     mesh, cleaning = session.timed("normalizzazione", io.normalize, raw, settings.size, settings.up)
     del raw
+    if not settings.size_given:
+        settings.tolerance = settings.tolerance or SCULPT_TOLERANCE * float(np.linalg.norm(np.ptp(mesh.vertices, axis=0)))
+        session.report["parameters"]["tolerance_mm"] = settings.tolerance
+        print(f"\nSenza --size il lato maggiore diventa {settings.size:g} mm: le misure che seguono valgono per questa grandezza.")
     low = settings.thickness_mm
     before = session.timed("diagnosi", diagnose.inspect, mesh, low)
     if before["holes"]:
@@ -314,7 +329,7 @@ def lighten(settings: Settings, session: Session, mesh, info: dict, repaired=Non
     """
     tolerance = settings.tolerance_mm
     goal = f"a {settings.faces} facce" if settings.faces else f"entro {tolerance:g} mm"
-    print(f"\nDecimazione {goal}...", flush=True)
+    print(f"\n{'Copia leggera' if settings.sculpt else 'Decimazione'} {goal}...", flush=True)
     reference = session.timed("riferimento", Reference, mesh)
     light, checks, deviation, trials = session.timed(
         "decimazione", decimate.decimate, mesh, info, reference, tolerance, settings.faces, show_trial
@@ -336,10 +351,12 @@ def lighten(settings: Settings, session: Session, mesh, info: dict, repaired=Non
         if "defects" in info:
             diagnose.set_verdict(info)
         print(f"  tengo {len(light.faces)} facce su {len(mesh.faces)}")
-        if deviation["p99_mm"] > tolerance:
+        if deviation["p99_mm"] > tolerance and not settings.sculpt:
             session.warn(f"con {len(light.faces)} facce lo scostamento è {deviation['p99_mm']:.3f} mm, oltre la tolleranza di {tolerance:g} mm.")
     if repaired is not None:
-        total = session.timed("scostamento totale", lambda: Reference(repaired, only_outside=True).compare(mesh if light is None else light))
+        # Per la scultura la tolleranza riguarda il riferimento denso, non la copia leggera.
+        final = mesh if light is None or settings.sculpt else light
+        total = session.timed("scostamento totale", lambda: Reference(repaired, only_outside=True).compare(final))
         metrics["deviation_from_original"] = total
         included = "voxel e spianatura compresi" if settings.flatten else "voxel compreso"
         print(f"  dall'originale, {included}: 99% entro {total['p99_mm']:.3f} mm, massimo {total['max_mm']:.2f}")
@@ -362,7 +379,7 @@ class Built:
 
 
 def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
-    """Dalla diagnosi al file da stampare."""
+    """Dalla diagnosi ai file per la stampa o la scultura."""
     result, after, flattened = mesh, before, None
     if before["through_holes"] is not None:
         result, after = fix_holes(settings, session, mesh, before)
@@ -383,7 +400,7 @@ def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
     if settings.decimate:
         result, after = lighten(settings, session, result, after, repaired)
     if not remade:
-        show_topology("Risultato", after)
+        show_topology("Copia leggera" if settings.sculpt and settings.decimate else "Risultato", after)
         print(f"  facce incrociate       {after['self_intersecting_faces']}")
     else:
         print("\nSpessori del risultato")
@@ -391,15 +408,26 @@ def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
     if not remade:
         show_holes(after)
         if after["self_intersecting_faces"]:
-            session.warn(f"restano {after['self_intersecting_faces']} facce incrociate: di solito lo slicer le unisce, controlla l'anteprima.")
+            advice = "in quei punti il quad remesh può riuscire male" if settings.sculpt else "di solito lo slicer le unisce, controlla l'anteprima"
+            session.warn(f"restano {after['self_intersecting_faces']} facce incrociate: {advice}.")
         for warning in hole_warnings(after):
             session.warn(warning)
     session.report["result"] = after
-    path = settings.path(f"{'voxel' if remade else 'repaired'}.{settings.format}")
-    session.timed("scrittura", io.save_mesh, result, path)
-    session.report["output"] = str(path.resolve())
-    print(f"\nScritto {path.resolve()} ({path.stat().st_size / 1e6:.1f} MB)")
+    if settings.sculpt:
+        write(settings, session, "output", dense, "reference.obj")
+        if settings.decimate:
+            write(settings, session, "light_copy", result, "light.obj")
+    else:
+        write(settings, session, "output", result, f"{'voxel' if remade else 'repaired'}.{settings.format}")
     return Built(result, after, "Dopo il voxel" if remade else "Dopo la riparazione", dense, flattened)
+
+
+def write(settings: Settings, session: Session, key: str, mesh, suffix: str) -> None:
+    """Scrive un risultato e ne segna il percorso nel rapporto."""
+    path = settings.path(suffix)
+    session.timed("scrittura" if key == "output" else "scrittura, copia", export.save_mesh, mesh, path)
+    session.report[key] = str(path.resolve())
+    print(f"\nScritto {path.resolve()} ({len(mesh.faces)} triangoli, {path.stat().st_size / 1e6:.1f} MB)")
 
 
 def thin_view(settings: Settings, session: Session, folder: Path, mesh, info: dict) -> list[dict]:
@@ -457,7 +485,7 @@ def process(settings: Settings) -> Path | None:
 
 
 def rebuild(folder: Path) -> None:
-    """Rifà riparazione e file da stampare con le scelte attuali, dai dati della pagina di revisione."""
+    """Rifà riparazione e risultati con le scelte attuali, dai dati della pagina di revisione."""
     folder = Path(folder)
     saved, original, frame = data.load_job(folder)
     # La cartella può essere stata spostata: i risultati vanno accanto a lei.

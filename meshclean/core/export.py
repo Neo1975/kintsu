@@ -1,4 +1,4 @@
-"""Scrittura del 3MF: un archivio zip con dentro il modello in XML."""
+"""Scrittura dei risultati: STL e 3MF per la stampa, OBJ per la scultura."""
 
 import zipfile
 from pathlib import Path
@@ -7,7 +7,7 @@ import numpy as np
 import trimesh
 
 # Righe scritte alla volta.
-XML_ROWS = 100_000
+ROWS = 100_000
 XML_START = '<?xml version="1.0" encoding="UTF-8"?>\n'
 CONTENT_TYPES = XML_START + """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -35,11 +35,32 @@ MODEL_END = """</triangles>
 """
 
 
-def xml_rows(row: str, values: np.ndarray):
+def save_mesh(mesh: trimesh.Trimesh, path: Path) -> None:
+    """Scrive la mesh nel formato indicato dall'estensione: .stl, .3mf o .obj."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    {".stl": save_stl, ".3mf": save_3mf, ".obj": save_obj}[path.suffix](mesh, path)
+
+
+def format_rows(row: str, values: np.ndarray):
     """Una riga di testo per ogni riga di values, a blocchi per non tenere tutto in memoria."""
-    for start in range(0, len(values), XML_ROWS):
-        block = values[start:start + XML_ROWS]
+    for start in range(0, len(values), ROWS):
+        block = values[start:start + ROWS]
         yield (row * len(block) % tuple(block.ravel().tolist())).encode()
+
+
+def save_stl(mesh: trimesh.Trimesh, path: Path) -> None:
+    mesh.export(path, file_type="stl")
+
+
+def save_obj(mesh: trimesh.Trimesh, path: Path) -> None:
+    """Scrive un OBJ con Y verso l'alto, come lo aspettano Blender e gli altri programmi."""
+    x, y, z = np.asarray(mesh.vertices, dtype=np.float32).T
+    with open(path, "wb") as file:
+        file.write(b"# meshclean, in mm\n")
+        # Nove cifre bastano a ritrovare identico ogni numero a 32 bit.
+        file.writelines(format_rows("v %.9g %.9g %.9g\n", np.column_stack([x, z, -y])))
+        file.writelines(format_rows("f %d %d %d\n", np.asarray(mesh.faces) + 1))
 
 
 def save_3mf(mesh: trimesh.Trimesh, path: Path) -> None:
@@ -52,8 +73,7 @@ def save_3mf(mesh: trimesh.Trimesh, path: Path) -> None:
         package.writestr("_rels/.rels", RELATIONS)
         with package.open("3D/3dmodel.model", "w", force_zip64=True) as model:
             model.write(MODEL_START.encode())
-            # Nove cifre bastano a ritrovare identico ogni numero a 32 bit.
-            model.writelines(xml_rows('<vertex x="%.9g" y="%.9g" z="%.9g"/>\n', vertices))
+            model.writelines(format_rows('<vertex x="%.9g" y="%.9g" z="%.9g"/>\n', vertices))
             model.write(b"</vertices>\n<triangles>\n")
-            model.writelines(xml_rows('<triangle v1="%d" v2="%d" v3="%d"/>\n', np.asarray(mesh.faces)))
+            model.writelines(format_rows('<triangle v1="%d" v2="%d" v3="%d"/>\n', np.asarray(mesh.faces)))
             model.write(MODEL_END.format(shift=shift).encode())
