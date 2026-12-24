@@ -403,7 +403,7 @@ function showSaved() {
   const due = !data.applied || holes.some((hole, index) => hole.defect !== data.applied[index]);
   $("apply").disabled = working || !due;
   $("apply").classList.toggle("due", due && !working);
-  $("apply").textContent = working ? "Riparazione in corso…" : due ? "Ripara con queste scelte" : "STL aggiornato";
+  $("apply").textContent = working ? "Riparazione in corso…" : due ? "Ripara con queste scelte" : "File aggiornato";
   const count = holes.filter((hole) => hole.chosen).length;
   $("saved").textContent = count ? `${count === 1 ? "1 scelta tua salvata" : `${count} scelte tue salvate`}.` : "Nessuna modifica alle scelte automatiche.";
 }

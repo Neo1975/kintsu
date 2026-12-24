@@ -2,7 +2,7 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M4, più la riparazione anticipata da M5.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza e scrive un STL in mm e un rapporto JSON. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
+**Stato: fase M5, senza la decimazione planare.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza, segnala le zone troppo sottili e scrive un STL o un 3MF in mm e un rapporto JSON. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
 Non sceglie ancora da solo il lato del voxel.
 
 ## Installazione su Windows 11
@@ -49,7 +49,7 @@ Solo diagnosi:
 python -m meshclean "C:\percorso\drago.glb" --size 180 --diagnose
 ```
 
-Diagnosi, riparazione e STL:
+Diagnosi, riparazione e file da stampare:
 
 ```bat
 python -m meshclean "C:\percorso\drago.glb" --size 180
@@ -61,7 +61,7 @@ Lo stesso, e alla fine apre la pagina di revisione:
 python -m meshclean "C:\percorso\drago.glb" --size 180 --review
 ```
 
-I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out\drago_voxel.stl` se è servito il voxel remesh. L'originale non viene modificato; i risultati precedenti con lo stesso nome vengono sovrascritti.
+I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out\drago_voxel.stl` se è servito il voxel remesh. Con `--format 3mf` cambia solo l'estensione. L'originale non viene modificato; i risultati precedenti con lo stesso nome vengono sovrascritti.
 
 | Opzione | Significato |
 | --- | --- |
@@ -77,6 +77,7 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--flatten` | `planes` spiana le zone piane, `all` toglie le ondulazioni anche da quelle curve. Senza, la superficie non viene spianata |
 | `--flatten-limit` | spostamento massimo della spianatura in mm. Predefinito 0,2 |
 | `--hole-limit` | i fori passanti fino a questo diametro in mm sono difetti. Predefinito 1 |
+| `--format` | `stl` (predefinito) o `3mf`. Il 3MF pesa circa un terzo e contiene l'unità di misura, quindi lo slicer non deve indovinare la scala |
 | `--up` | asse verso l'alto nel file, `y` o `z`. Predefinito: `y` per GLB, glTF e OBJ, `z` per STL e PLY |
 | `--voxel` | esegue comunque il voxel remesh, con questo lato in mm. Senza, si usa solo se serve: a 0,2 mm, ingrandito da solo se servirebbero più di 10 milioni di triangoli |
 | `-o` | cartella di uscita. Predefinita: `out` |
@@ -89,7 +90,7 @@ Con `--diagnose` si apre prima di riparare: scegli i fori e poi premi «Ripara»
 - **Doppio clic sul modello**: mostra il dettaglio e le coordinate di quel punto.
 - **Sezione** taglia il materiale davanti al punto scelto; il cursore sposta il taglio. Si attiva da sola se il foro è coperto. In arancione si vede l'interno del materiale.
 - **Chiudi / Tieni**: i fori fino alla soglia partono da «Chiudi», gli altri da «Tieni». Un secondo clic sulla tua scelta la annulla.
-- **Ripara con queste scelte** rifà la riparazione e l'STL, senza ripetere la diagnosi.
+- **Ripara con queste scelte** rifà la riparazione e il file da stampare, senza ripetere la diagnosi.
 - **Dopo la riparazione** mostra il risultato e l'elenco dei fori chiusi: un clic porta sul punto riparato. Se è servito il voxel remesh la vista si chiama **Dopo il voxel**: distingue i fori già presenti nell'originale da quelli creati dal voxel remesh.
 - **Spianatura**, solo con `--flatten`: mostra di quanto si è spostata la superficie. Rosso è materiale aggiunto, blu materiale tolto. Elenca anche le zone quasi piane lasciate com'erano.
 - **Spessori**, solo se c'è qualche parete sotto il minimo: colora le zone sottili, dal giallo (manca poco) al rosso scuro (quasi nulla), e le elenca dalla più ampia. Un clic ci porta la vista.

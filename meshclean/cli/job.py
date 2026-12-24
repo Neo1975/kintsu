@@ -1,4 +1,4 @@
-"""Le fasi dopo la diagnosi: riparazione, eventuale voxel remesh, STL, rapporto e pagina."""
+"""Le fasi dopo la diagnosi: riparazione, eventuale voxel remesh, file da stampare, rapporto e pagina."""
 
 import copy
 import json
@@ -61,6 +61,7 @@ class Settings:
     flatten: str | None = None  # "planes" o "all"
     flatten_limit: float = DEFAULT_FLATTEN_MM
     min_thickness: float | None = None
+    format: str = "stl"
 
     @property
     def thickness_mm(self) -> float:
@@ -361,7 +362,7 @@ class Built:
 
 
 def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
-    """Dalla diagnosi all'STL."""
+    """Dalla diagnosi al file da stampare."""
     result, after, flattened = mesh, before, None
     if before["through_holes"] is not None:
         result, after = fix_holes(settings, session, mesh, before)
@@ -394,8 +395,8 @@ def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
         for warning in hole_warnings(after):
             session.warn(warning)
     session.report["result"] = after
-    path = settings.path("voxel.stl" if remade else "repaired.stl")
-    session.timed("scrittura", io.save_stl, result, path)
+    path = settings.path(f"{'voxel' if remade else 'repaired'}.{settings.format}")
+    session.timed("scrittura", io.save_mesh, result, path)
     session.report["output"] = str(path.resolve())
     print(f"\nScritto {path.resolve()} ({path.stat().st_size / 1e6:.1f} MB)")
     return Built(result, after, "Dopo il voxel" if remade else "Dopo la riparazione", dense, flattened)
@@ -456,7 +457,7 @@ def process(settings: Settings) -> Path | None:
 
 
 def rebuild(folder: Path) -> None:
-    """Rifà riparazione e STL con le scelte attuali, dai dati della pagina di revisione."""
+    """Rifà riparazione e file da stampare con le scelte attuali, dai dati della pagina di revisione."""
     folder = Path(folder)
     saved, original, frame = data.load_job(folder)
     # La cartella può essere stata spostata: i risultati vanno accanto a lei.

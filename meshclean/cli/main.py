@@ -1,4 +1,4 @@
-"""Riga di comando: diagnosi, riparazione, STL e pagina di revisione."""
+"""Riga di comando: diagnosi, riparazione, file da stampare e pagina di revisione."""
 
 import argparse
 import math
@@ -32,13 +32,14 @@ def face_count(text: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="meshclean", description="Diagnosi e riparazione di una mesh, fino all'STL.")
+    parser = argparse.ArgumentParser(prog="meshclean", description="Diagnosi e riparazione di una mesh, fino al file da stampare.")
     parser.add_argument("input", type=Path, help="file GLB, glTF, OBJ, STL o PLY, oppure una cartella _review da riaprire")
     parser.add_argument("--size", type=positive_mm, metavar="MM", help="lato maggiore del modello finito. Obbligatoria per un file")
     parser.add_argument("--process", choices=list(MIN_THICKNESS_MM), default="resin", help="resina o filamento (predefinito: resin)")
     parser.add_argument("--min-thickness", type=positive_mm, metavar="MM", help="segnala le pareti più sottili di così (predefinito: 0,6 a resina, 1 a filamento)")
-    parser.add_argument("--diagnose", action="store_true", help="solo diagnosi e rapporto, senza riparazione né STL")
+    parser.add_argument("--diagnose", action="store_true", help="solo diagnosi e rapporto, senza riparazione né file da stampare")
     parser.add_argument("--review", action="store_true", help="alla fine apre nel browser la pagina per rivedere i fori")
+    parser.add_argument("--format", choices=["stl", "3mf"], default="stl", help="formato del file da stampare (predefinito: stl)")
     parser.add_argument("--up", choices=["y", "z"], help="asse verso l'alto nel file (predefinito: y per GLB e OBJ, z per STL e PLY)")
     parser.add_argument("--hole-limit", type=positive_mm, default=HOLE_LIMIT_MM, metavar="MM", help=f"i fori passanti fino a questo diametro sono difetti (predefinito {HOLE_LIMIT_MM:g})")
     parser.add_argument("--voxel", type=positive_mm, metavar="MM", help=f"esegue comunque il voxel remesh, con questo lato. Senza, si usa solo se serve, a {DEFAULT_VOXEL_MM}")
@@ -70,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
                 diagnose_only=args.diagnose, review=args.review,
                 quality=args.quality, tolerance=args.tolerance, faces=args.faces, decimate=not args.no_decimate,
                 flatten=args.flatten, flatten_limit=args.flatten_limit or DEFAULT_FLATTEN_MM, min_thickness=args.min_thickness,
+                format=args.format,
             )
             if folder := process(settings):
                 open_review(folder, rebuild)
