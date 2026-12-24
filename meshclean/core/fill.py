@@ -281,7 +281,7 @@ class Filler:
         self.filled.append({
             "perimeter_mm": float(np.linalg.norm(points - np.roll(points, 1, axis=0), axis=1).sum()),
             "area_mm2": float(np.linalg.norm(cross, axis=1).sum() / 2), "edges": len(points),
-            "center_mm": rim.center.tolist(), "axis": rim.axis.tolist(),
+            "center_mm": rim.center.tolist(),
             "tunnels": len(rim.tunnels) if tunnels is None else tunnels, "vertex": int(rim.loop[0]),
         })
 
@@ -293,10 +293,12 @@ def fill_holes(mesh: trimesh.Trimesh) -> tuple[trimesh.Trimesh, dict]:
     filler = Filler(vertices, faces)
     for rim in nest([Rim(*loop) for loop in loops], vertices, faces):
         filler.close(rim)
-    filled = filler.filled
+    filled, stops = filler.filled, len(faces) + np.cumsum([0] + [len(triangles) for triangles in filler.caps])
     vertices, faces = np.vstack([vertices, *filler.middles]), np.concatenate([faces, *filler.caps])
     # Con un buco grande il volume, e quindi il verso, si conosce solo ora.
     faces, _ = orient(vertices, faces)
+    for item, start, stop in zip(filled, stops, stops[1:]):
+        item["axis"] = unit(cross_products(vertices, faces[start:stop]).sum(axis=0)[None])[0].tolist()
     vertices, faces, filled, scraps, sheets = drop_scraps(vertices, faces, filled)
     filled.sort(key=lambda item: -item["perimeter_mm"])
     metrics = {"filled": filled, "stray_edges": stray, "scraps_removed": scraps, "sheets": sheets}

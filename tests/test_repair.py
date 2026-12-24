@@ -194,7 +194,7 @@ class CommandTest(unittest.TestCase):
 
         try:
             scene = ask("GET", "/scene")
-            self.assertEqual((scene["applied"], len(scene["views"][1]["holes"])), ([True, False], 1))
+            self.assertEqual((scene["applied"], len(scene["views"][-1]["holes"])), ([True, False], 1))
             # Si scambiano le scelte: resta il tunnel e si chiude il foro largo.
             ask("POST", "/choose", {"hole": 0, "defect": False})
             ask("POST", "/choose", {"hole": 1, "defect": True})
@@ -206,7 +206,7 @@ class CommandTest(unittest.TestCase):
             self.assertEqual(ask("GET", "/status"), {"state": "idle", "error": None})
             scene = ask("GET", "/scene")
             self.assertEqual(scene["applied"], [False, True])
-            left = scene["views"][1]["holes"]
+            left = scene["views"][-1]["holes"]
             self.assertEqual(len(left), 1)
             self.assertAlmostEqual(left[0]["diameter_mm"], 0.7, delta=0.1)
         finally:

@@ -16,6 +16,8 @@ from meshclean.core.topology import compact, cross_products, vertex_sum
 LIGHT_TRIANGLES = 600_000
 # Triangoli al massimo in una zona a piena risoluzione. Oltre si restringe il raggio.
 PATCH_TRIANGLES = 1_500_000
+# Di una zona sottile lunga, per esempio un cordone, si guarda da vicino solo questo raggio in mm.
+MAX_THIN_REACH_MM = 3
 
 
 def pack(vertices: np.ndarray, normals: np.ndarray, faces: np.ndarray, shift: np.ndarray | None = None) -> bytes:
@@ -105,9 +107,6 @@ def spots(info: dict) -> list[dict]:
     if info.get("self_intersecting_faces") and info.get("untangled", {"spots_failed": 1})["spots_failed"]:
         found.append({"label": f"Facce incrociate ({info['self_intersecting_faces']}): un esempio",
                       "center_mm": info["self_intersection_example_mm"], "radius_mm": 0.5})
-    thickness = info.get("thickness", {})
-    if thickness.get("thinnest_mm") and thickness["min_mm"] < thickness["limit_mm"]:
-        found.append({"label": f"Punto più sottile, {comma(thickness['min_mm'], 2)} mm", "center_mm": thickness["thinnest_mm"], "radius_mm": 0.5})
     return found
 
 
@@ -146,6 +145,20 @@ def save_shifts(folder: Path, mesh: trimesh.Trimesh, shift: np.ndarray, metrics:
     ]
     keys = ("limit_mm", "curves", "planes", "planes_area_ratio", "mean_mm")
     return {**view, "title": "Spianatura", "holes": [], "closed": [], "spots": spots, "bent": bent, "flattening": {key: metrics[key] for key in keys}}
+
+
+def save_thin(folder: Path, mesh: trimesh.Trimesh, missing: np.ndarray, thickness: dict) -> dict:
+    """Vista degli spessori, prima della decimazione: ogni punto è colorato secondo quanto manca al minimo."""
+    used, faces = np.unique(mesh.faces, return_inverse=True)
+    view = save_geometry(folder, "thin", np.asarray(mesh.vertices)[used], faces.reshape(-1, 3), missing[used])
+    zones = thickness["thin_zones"]
+    thin = [
+        {"label": f"{comma(zone['area_mm2'], 1)} mm² spessi da {comma(zone['thickness_mm'], 2)} mm",
+         "center_mm": zone["center_mm"], "axis": zone["axis"], "wall_mm": zone["thickness_mm"], "radius_mm": min(max(0.5, zone["radius_mm"]), MAX_THIN_REACH_MM)}
+        for zone in zones
+    ]
+    about = {"limit_mm": thickness["limit_mm"], "thin_area_ratio": thickness["thin_area_ratio"], "zones": len(zones)}
+    return {**view, "title": "Spessori", "holes": [], "closed": [], "spots": [], "thin": thin, "thickness": about}
 
 
 def write_json(path: Path, value) -> None:

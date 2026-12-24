@@ -36,6 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("input", type=Path, help="file GLB, glTF, OBJ, STL o PLY, oppure una cartella _review da riaprire")
     parser.add_argument("--size", type=positive_mm, metavar="MM", help="lato maggiore del modello finito. Obbligatoria per un file")
     parser.add_argument("--process", choices=list(MIN_THICKNESS_MM), default="resin", help="resina o filamento (predefinito: resin)")
+    parser.add_argument("--min-thickness", type=positive_mm, metavar="MM", help="segnala le pareti più sottili di così (predefinito: 0,6 a resina, 1 a filamento)")
     parser.add_argument("--diagnose", action="store_true", help="solo diagnosi e rapporto, senza riparazione né STL")
     parser.add_argument("--review", action="store_true", help="alla fine apre nel browser la pagina per rivedere i fori")
     parser.add_argument("--up", choices=["y", "z"], help="asse verso l'alto nel file (predefinito: y per GLB e OBJ, z per STL e PLY)")
@@ -68,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
                 hole_limit=args.hole_limit, voxel=args.voxel, up=args.up or io.UP_AXIS.get(args.input.suffix.lower(), "y"),
                 diagnose_only=args.diagnose, review=args.review,
                 quality=args.quality, tolerance=args.tolerance, faces=args.faces, decimate=not args.no_decimate,
-                flatten=args.flatten, flatten_limit=args.flatten_limit or DEFAULT_FLATTEN_MM,
+                flatten=args.flatten, flatten_limit=args.flatten_limit or DEFAULT_FLATTEN_MM, min_thickness=args.min_thickness,
             )
             if folder := process(settings):
                 open_review(folder, rebuild)

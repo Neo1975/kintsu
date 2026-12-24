@@ -9,14 +9,14 @@ from pathlib import Path
 
 import numpy as np
 
-from meshclean.core import decimate, diagnose, fill, flatten, io, repair, report, voxel
-from meshclean.core.deviation import Reference
+from meshclean.core import decimate, diagnose, fill, flatten, io, repair, report, thickness, voxel
+from meshclean.core.deviation import Reference, build_tree
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.holes import describe
 from meshclean.core.topology import cross_products
 from meshclean.review import data
 
-from .show import diagnosis_warnings, hole_warnings, show_diagnosis, show_flattening, show_holes, show_topology
+from .show import diagnosis_warnings, hole_warnings, show_diagnosis, show_flattening, show_holes, show_thickness, show_topology
 
 # 4 volte la tolleranza "resina, standard" (0,05 mm) delle specifiche.
 DEFAULT_VOXEL_MM = 0.2
@@ -37,7 +37,7 @@ SAME_POINT_MM = 1e-3
 # Spostamento massimo della spianatura.
 DEFAULT_FLATTEN_MM = 0.2
 # Aumento della superficie sotto lo spessore minimo che merita un avviso. Meno di così è l'errore della stima.
-MAX_THINNER_RATIO = 1e-3
+MAX_THINNER_RATIO = 5e-4
 
 
 @dataclass
@@ -60,6 +60,11 @@ class Settings:
     decimate: bool = True
     flatten: str | None = None  # "planes" o "all"
     flatten_limit: float = DEFAULT_FLATTEN_MM
+    min_thickness: float | None = None
+
+    @property
+    def thickness_mm(self) -> float:
+        return self.min_thickness or MIN_THICKNESS_MM[self.process]
 
     @property
     def stem(self) -> str:
@@ -86,7 +91,7 @@ class Session:
                 "size_mm": settings.size, "process": settings.process, "hole_limit_mm": settings.hole_limit,
                 "diagnose_only": settings.diagnose_only,
                 "tolerance_mm": settings.tolerance_mm, "faces": settings.faces, "decimate": settings.decimate,
-                "flatten": settings.flatten, "flatten_limit_mm": settings.flatten_limit,
+                "flatten": settings.flatten, "flatten_limit_mm": settings.flatten_limit, "min_thickness_mm": settings.thickness_mm,
             },
             "warnings": self.warnings,
             "times_s": self.times,
@@ -114,7 +119,7 @@ def inspect(settings: Settings, session: Session) -> tuple:
     raw = session.timed("lettura", io.load, path)
     mesh, cleaning = session.timed("normalizzazione", io.normalize, raw, settings.size, settings.up)
     del raw
-    low = MIN_THICKNESS_MM[settings.process]
+    low = settings.thickness_mm
     before = session.timed("diagnosi", diagnose.inspect, mesh, low)
     if before["holes"]:
         # Si fa subito: su una superficie aperta non si contano i fori passanti né si misura il volume.
@@ -181,13 +186,13 @@ def fix_holes(settings: Settings, session: Session, mesh, before: dict) -> tuple
     if chosen:
         print(f"\nChiudo {chosen} fori passanti...", flush=True)
     result, left, closed = session.timed("riparazione", close_chosen, mesh, before, settings.hole_limit)
-    after = session.timed("controllo finale", diagnose.inspect, result, MIN_THICKNESS_MM[settings.process])
+    after = session.timed("controllo finale", diagnose.inspect, result, None)
     # Un guscio tutto dentro il solido non cambia la forma: toglierlo equivale a fonderlo.
     # Può essere una briciola che stava dentro un tunnel appena riempito.
     swallowed = after["inner_shells"] if after["self_intersecting_faces"] == 0 else 0
     if swallowed:
         result, left = repair.drop_faces(result, left, after["inner_faces"])
-        after = session.timed("secondo controllo", diagnose.inspect, result, MIN_THICKNESS_MM[settings.process])
+        after = session.timed("secondo controllo", diagnose.inspect, result, None)
         print(f"  tolti {swallowed} gusci dentro il solido")
     unmeasured = (after["through_holes"] or 0) - len(left)
     after.update(
@@ -264,24 +269,34 @@ def smooth(settings: Settings, session: Session, mesh, info: dict) -> tuple:
     print(f"\nSpianatura delle zone piane{' e curve' if curves else ''}, entro {limit:g} mm...", flush=True)
     found = session.timed("spianatura", flatten.flatten, mesh, limit, curves)
     session.report["flattening"] = metrics = found.metrics
-    vertices, faces = diagnose.as_arrays(found.mesh)
-    low = MIN_THICKNESS_MM[settings.process]
-    thickness = session.timed("spessori", diagnose.thickness, vertices, faces, cross_products(vertices, faces), found.tree, low)
+    vertices = diagnose.as_arrays(found.mesh)[0]
     # La topologia non cambia. I fori si misurano sugli stessi anelli.
     holes = [{**hole, **describe(vertices[hole["loop_index"]]), "loop": vertices[hole["loop_index"]]} for hole in info["through_hole_list"]]
     changes = [abs(new["diameter_mm"] - old["diameter_mm"]) for new, old in zip(holes, info["through_hole_list"])]
     metrics["holes_max_change_mm"] = max(changes, default=0.0)
-    info = {**info, **found.crossings, "thickness": thickness, "through_hole_list": holes, "size_mm": np.ptp(vertices, axis=0).tolist()}
+    info = {**info, **found.crossings, "through_hole_list": holes, "size_mm": np.ptp(vertices, axis=0).tolist()}
     if "defects" in info:
         diagnose.set_verdict(info)
     show_flattening(metrics)
     path = settings.path("flatten.ply")
     session.timed("mappa a colori", io.save_colored_ply, found.mesh, found.shift, limit / 2, path)
     print(f"  mappa degli spostamenti in {path.resolve()}")
-    before = session.report["diagnosis"]["thickness"]["thin_area_ratio"] or 0
-    if (thickness["thin_area_ratio"] or 0) > before + MAX_THINNER_RATIO:
-        session.warn(f"dopo la spianatura è sotto {low:g} mm il {thickness['thin_area_ratio']:.2%} della superficie, prima il {before:.2%}.")
     return found.mesh, info, found
+
+
+def check_thickness(settings: Settings, session: Session, mesh, info: dict, changed: bool) -> dict:
+    """Spessori del risultato, prima di ridurre le facce. Avvisa se sono peggiorati."""
+    before = session.report["diagnosis"]["thickness"]
+    if not changed:
+        return {**info, "thickness": before}
+    vertices, faces = diagnose.as_arrays(mesh)
+    after = session.timed(
+        "spessori", lambda: thickness.measure(vertices, faces, cross_products(vertices, faces), build_tree(vertices, faces), settings.thickness_mm)
+    )
+    ratios = [found["thin_area_ratio"] for found in (before, after)]
+    if ratios[1] > ratios[0] + MAX_THINNER_RATIO:
+        session.warn(f"ora è sotto {settings.thickness_mm:g} mm il {ratios[1]:.2%} della superficie, prima il {ratios[0]:.2%}.")
+    return {**info, "thickness": after}
 
 
 def show_trial(trial: dict) -> None:
@@ -334,52 +349,74 @@ def lighten(settings: Settings, session: Session, mesh, info: dict, repaired=Non
     return (mesh if light is None else light), info
 
 
-def build(settings: Settings, session: Session, mesh, before: dict) -> tuple:
-    """Dalla diagnosi all'STL. Restituisce mesh, controlli, titolo della vista e spianatura, se richiesta."""
+@dataclass
+class Built:
+    """Risultato: mesh e controlli, più ciò che serve per le viste della pagina."""
+
+    mesh: object
+    info: dict
+    title: str
+    dense: object  # il risultato prima di ridurre le facce
+    flattened: object  # la spianatura, se richiesta
+
+
+def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
+    """Dalla diagnosi all'STL."""
     result, after, flattened = mesh, before, None
     if before["through_holes"] is not None:
         result, after = fix_holes(settings, session, mesh, before)
     reasons = voxel_reasons(after)
-    if settings.voxel or reasons:
+    remade = bool(settings.voxel or reasons)
+    repaired = result if remade else None
+    if remade:
         if not settings.voxel:
             print(f"\nServe il voxel remesh: {'; '.join(reasons)}.")
-        repaired = result
         result, after = remesh(settings, session, repaired, after, mesh, before)
-        name, title = "voxel", "Dopo il voxel"
-        if settings.flatten:
-            result, after, flattened = smooth(settings, session, result, after)
-        if settings.decimate:
-            result, after = lighten(settings, session, result, after, repaired)
     else:
-        name, title = "repaired", "Dopo la riparazione"
         print("\nIl voxel remesh non serve: la superficie resta quella originale, tranne nelle zone riparate.")
-        if settings.flatten:
-            result, after, flattened = smooth(settings, session, result, after)
-        if settings.decimate:
-            result, after = lighten(settings, session, result, after)
+    if settings.flatten:
+        result, after, flattened = smooth(settings, session, result, after)
+    dense = result
+    changed = remade or flattened or session.report.get("repair", {}).get("holes_closed")
+    after = check_thickness(settings, session, dense, after, bool(changed))
+    if settings.decimate:
+        result, after = lighten(settings, session, result, after, repaired)
+    if not remade:
         show_topology("Risultato", after)
         print(f"  facce incrociate       {after['self_intersecting_faces']}")
+    else:
+        print("\nSpessori del risultato")
+    show_thickness(after["thickness"])
+    if not remade:
         show_holes(after)
         if after["self_intersecting_faces"]:
             session.warn(f"restano {after['self_intersecting_faces']} facce incrociate: di solito lo slicer le unisce, controlla l'anteprima.")
         for warning in hole_warnings(after):
             session.warn(warning)
     session.report["result"] = after
-    path = settings.path(f"{name}.stl")
+    path = settings.path("voxel.stl" if remade else "repaired.stl")
     session.timed("scrittura", io.save_stl, result, path)
     session.report["output"] = str(path.resolve())
     print(f"\nScritto {path.resolve()} ({path.stat().st_size / 1e6:.1f} MB)")
-    return result, after, title, flattened
+    return Built(result, after, "Dopo il voxel" if remade else "Dopo la riparazione", dense, flattened)
 
 
-def save_result(settings: Settings, session: Session, scene: dict, before: dict, built: tuple) -> None:
-    result, after, title, flattened = built
+def thin_view(settings: Settings, session: Session, folder: Path, mesh, info: dict) -> list[dict]:
+    """Vista degli spessori, solo se c'è qualche zona sottile."""
+    if not info["thickness"].get("thin_zones"):
+        return []
+    missing = session.timed("pagina, spessori", thickness.at_vertices, mesh, settings.thickness_mm)
+    return [data.save_thin(folder, mesh, missing, info["thickness"])]
+
+
+def save_result(settings: Settings, session: Session, scene: dict, before: dict, built: Built) -> None:
     folder = settings.path("review")
-    view = session.timed("pagina, risultato", data.save_view, folder, "result", title, result, after)
-    scene["views"] = [scene["views"][0], view]
-    if flattened:
-        middle = session.timed("pagina, spianatura", data.save_shifts, folder, flattened.mesh, flattened.shift, flattened.metrics)
-        scene["views"].insert(1, middle)
+    views = [scene["views"][0]]
+    if found := built.flattened:
+        views.append(session.timed("pagina, spianatura", data.save_shifts, folder, found.mesh, found.shift, found.metrics))
+    views += thin_view(settings, session, folder, built.dense, built.info)
+    views.append(session.timed("pagina, risultato", data.save_view, folder, "result", built.title, built.mesh, built.info))
+    scene["views"] = views
     scene["applied"] = [bool(hole["defect"]) for hole in before["through_hole_list"]]
     data.save_scene(folder, scene)
 
@@ -397,9 +434,11 @@ def process(settings: Settings) -> Path | None:
     folder = settings.path("review") if settings.review else None
     try:
         if folder:
-            view = session.timed("pagina, originale", data.save_view, folder, "original", "Originale", mesh, before)
+            views = [session.timed("pagina, originale", data.save_view, folder, "original", "Originale", mesh, before)]
+            if settings.diagnose_only:
+                views += thin_view(settings, session, folder, mesh, before)
             scene = {"model": Path(settings.input).name, "size_mm": settings.size, "choices": settings.path("choices.json").name,
-                     "views": [view], "applied": None}
+                     "views": views, "applied": None}
             data.save_scene(folder, scene)
             data.save_job(folder, asdict(settings), session.report, before["hole_frame"])
         if not settings.diagnose_only:

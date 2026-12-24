@@ -48,17 +48,22 @@ const markers = new THREE.Group(), loops = new THREE.Group();
 scene.add(markers, loops);
 
 let data, view, lightMesh, patchMesh;
-let selected = null;      // { kind: "hole" | "closed" | "spots" | "bent" | "point", index, center, radius }
+let selected = null;      // { kind: "hole" | "closed" | "spots" | "bent" | "thin" | "point", index, center, radius }
 let request = 0;          // per scartare le risposte arrivate tardi
 let flight = null;
 let size = 1;
 
-// Colori della spianatura: gli stessi della legenda in style.css.
+// Colori delle mappe: gli stessi delle legende in style.css.
 const NEUTRAL = new THREE.Color(0xe1e1e1), ADDED = new THREE.Color(0xc42020), REMOVED = new THREE.Color(0x2048c8);
+const ENOUGH = new THREE.Color(0xf2b134), MISSING = new THREE.Color(0xb3123f);
 const fullColor = () => view.flattening.limit_mm / 2;
-function paint(geometry, shift) {
-  const colors = new Float32Array(shift.length * 3), color = new THREE.Color();
-  shift.forEach((value, i) => color.lerpColors(NEUTRAL, value > 0 ? ADDED : REMOVED, Math.min(1, Math.abs(value) / fullColor())).toArray(colors, i * 3));
+const shiftColor = (color, value) => color.lerpColors(NEUTRAL, value > 0 ? ADDED : REMOVED, Math.min(1, Math.abs(value) / fullColor()));
+// Appena sotto il minimo si vede già: il colore parte dal giallo, non dal grigio.
+const thinColor = (color, value) => (value > 0 ? color.lerpColors(ENOUGH, MISSING, Math.min(1, value)) : color.copy(NEUTRAL));
+const isMap = () => Boolean(view.flattening || view.thickness);
+function paint(geometry, values) {
+  const colors = new Float32Array(values.length * 3), color = new THREE.Color(), pick = view.thickness ? thinColor : shiftColor;
+  values.forEach((value, i) => pick(color, value).toArray(colors, i * 3));
   geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
 }
 
@@ -106,11 +111,13 @@ async function openView(name) {
   view = data.views.find((item) => item.name === name);
   const geometry = readGeometry(buffer);
   for (const material of [lightMaterial, patchMaterial]) {
-    material.vertexColors = Boolean(view.flattening);
-    material.color.set(view.flattening ? 0xffffff : 0xb9bec6);
+    material.vertexColors = isMap();
+    material.color.set(isMap() ? 0xffffff : 0xb9bec6);
     material.needsUpdate = true;
   }
-  $("legend").hidden = !view.flattening;
+  $("legend").hidden = !isMap();
+  $("legend").classList.toggle("thin", Boolean(view.thickness));
+  if (view.thickness) [$("less").textContent, $("more").textContent] = [`${mm(view.thickness.limit_mm)} mm`, "0"];
   if (view.flattening) [$("less").textContent, $("more").textContent] = ["−", "+"].map((sign) => `${sign}${mm(fullColor())} mm`);
   selected = null;
   setCut(false);
@@ -165,6 +172,17 @@ function bestSide(center, axis, filled) {
   return best;
 }
 
+// Il lato da cui si vede un punto della superficie: fuori, o dall'altra faccia se la parete è sottile.
+function outerSide(center, axis, wall) {
+  const ray = new THREE.Raycaster(), gap = 0.05;
+  const starts = [[axis, gap]];
+  if (wall) starts.push([axis.clone().negate(), wall + gap]);
+  return starts.map(([direction, distance]) => {
+    ray.set(center.clone().addScaledVector(direction, distance), direction);
+    return { direction: direction.clone(), free: ray.intersectObject(lightMesh)[0]?.distance ?? Infinity };
+  }).reduce((best, side) => (side.free > best.free ? side : best));
+}
+
 // Appena di lato: guardando dritto non si percepisce la profondità.
 function tilt(direction) {
   const aside = new THREE.Vector3(0, 0, 1).cross(direction);
@@ -172,7 +190,7 @@ function tilt(direction) {
   return direction.addScaledVector(aside.normalize(), 0.25);
 }
 
-async function select(kind, index, center, reach, axis) {
+async function select(kind, index, center, reach, axis, wall) {
   const mine = ++request;
   const radius = Math.min(15, Math.max(1.5, reach * 3));
   const point = new THREE.Vector3(...center);
@@ -181,8 +199,7 @@ async function select(kind, index, center, reach, axis) {
   draw();
   const distance = Math.max(radius * 2.6, reach * 5);
   const straight = axis && new THREE.Vector3(...axis);
-  // Per i punti della spianatura axis è già il verso esterno.
-  const side = axis && (kind in OUTWARD ? { direction: straight, free: Infinity } : bestSide(point, straight, kind === "closed"));
+  const side = axis && (kind in OUTWARD ? outerSide(point, straight, wall) : bestSide(point, straight, kind === "closed"));
   // Se il materiale copre la vista, la sezione lo toglie: altrimenti si guarderebbe da dentro il solido.
   if (side) setCut(kind !== "closed" && side.free < distance);
   fly(point, side ? tilt(side.direction) : camera.position.clone().sub(controls.target), distance);
@@ -204,10 +221,10 @@ const selectHole = (index) => {
   const hole = view.holes[index];
   return select("hole", index, hole.center_mm, hole.diameter_mm / 2, hole.axis);
 };
-const OUTWARD = { spots: true, bent: true };
+const OUTWARD = { spots: true, bent: true, thin: true };  // axis è già il verso esterno
 const selectSpot = (key, index) => {
   const spot = view[key][index];
-  return select(key, index, spot.center_mm, spot.radius_mm, spot.axis);
+  return select(key, index, spot.center_mm, spot.radius_mm, spot.axis, spot.wall_mm);
 };
 
 // --- elenco e segni ----------------------------------------------------------------------
@@ -260,7 +277,7 @@ function draw() {
       list.append(row);
     });
   }
-  const extra = [["spots", view.flattening ? "Da guardare" : "Altri punti da guardare"], ["bent", "Quasi piane, lasciate com'erano"]];
+  const extra = [["spots", view.flattening ? "Da guardare" : "Altri punti da guardare"], ["bent", "Quasi piane, lasciate com'erano"], ["thin", "Zone sottili, dalla più ampia"]];
   for (const [key, title] of extra) {
     if (!view[key]?.length) continue;
     list.append(element("h2", { textContent: title }));
@@ -276,7 +293,7 @@ function draw() {
     current.classList.add("selected");
     current.scrollIntoView({ block: "nearest" });
   }
-  $("summary").textContent = view.flattening ? aboutFlattening(view.flattening) : aboutHoles();
+  $("summary").textContent = view.flattening ? aboutFlattening(view.flattening) : view.thickness ? aboutThickness(view.thickness) : aboutHoles();
   drawFocus();
   drawMarks();
 }
@@ -285,6 +302,12 @@ function aboutFlattening({ limit_mm, curves, planes, planes_area_ratio, mean_mm 
   return `Quanto si è spostata la superficie, al massimo ${mm(limit_mm)} mm: in rosso il materiale aggiunto, in blu quello tolto. `
     + `Spianate ${planes} zone piane, il ${Math.round(planes_area_ratio * 100)}% della superficie${curves ? ", e lisciate quelle curve" : ""}. `
     + `Spostamento medio ${mean_mm.toFixed(3).replace(".", ",")} mm. Le facce sono ancora quelle di prima della riduzione.`;
+}
+
+function aboutThickness({ limit_mm, thin_area_ratio, zones }) {
+  const share = (thin_area_ratio * 100).toFixed(2).replace(".", ",");
+  return `Le pareti più sottili di ${mm(limit_mm)} mm: ${zones === 1 ? "1 zona" : `${zones} zone`}, il ${share}% della superficie. Possono rompersi o mancare in stampa. `
+    + "Punte e spigoli non sono segnati, perché lì lo spessore va sempre a zero. Il programma non ispessisce nulla da solo.";
 }
 
 function aboutHoles() {

@@ -69,6 +69,7 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--diagnose` | solo diagnosi e rapporto |
 | `--review` | alla fine apre la pagina di revisione nel browser |
 | `--process` | `resin` (predefinito) o `filament`: spessore minimo segnalato, 0,6 o 1,0 mm |
+| `--min-thickness` | lo spessore minimo in mm, al posto di `--process` |
 | `--quality` | `draft`, `standard` (predefinito) o `detailed`: quanto può scostarsi la superficie quando si riducono le facce |
 | `--tolerance` | lo scostamento ammesso in mm, al posto di `--quality` |
 | `--faces` | numero di facce finale, al posto della tolleranza |
@@ -91,6 +92,7 @@ Con `--diagnose` si apre prima di riparare: scegli i fori e poi premi «Ripara»
 - **Ripara con queste scelte** rifà la riparazione e l'STL, senza ripetere la diagnosi.
 - **Dopo la riparazione** mostra il risultato e l'elenco dei fori chiusi: un clic porta sul punto riparato. Se è servito il voxel remesh la vista si chiama **Dopo il voxel**: distingue i fori già presenti nell'originale da quelli creati dal voxel remesh.
 - **Spianatura**, solo con `--flatten`: mostra di quanto si è spostata la superficie. Rosso è materiale aggiunto, blu materiale tolto. Elenca anche le zone quasi piane lasciate com'erano.
+- **Spessori**, solo se c'è qualche parete sotto il minimo: colora le zone sottili, dal giallo (manca poco) al rosso scuro (quasi nulla), e le elenca dalla più ampia. Un clic ci porta la vista.
 - **Ho finito** chiude la revisione. Anche `Ctrl+C` nel prompt va bene: ogni scelta è già salvata.
 
 Le scelte stanno in `out\drago_choices.json` e valgono anche per le esecuzioni successive, pure con un `--size` diverso. Un foro si riconosce dal tunnel in cui sta, anche se il suo punto più stretto viene misurato altrove.
@@ -165,7 +167,8 @@ Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indica
 | cavità interne | vuoti chiusi nel solido, per esempio un modello già svuotato. Il voxel remesh li riempie |
 | gusci dentro il solido | superfici superflue dentro un altro solido |
 | facce incrociate | facce attraversate da altre. Quelle sovrapposte ed esattamente complanari non vengono viste |
-| spessore | stima su 200.000 punti, lungo la normale interna. Punte e bordi affilati risultano sempre sottili |
+| spessore | stima su 200.000 punti: da ognuno si attraversa il materiale fino alla faccia opposta |
+| sotto 0,6 mm | le pareti e i fili più sottili del minimo, raggruppati in zone. Punte e spigoli non contano, perché lì lo spessore va sempre a zero. Non contano nemmeno le parti nascoste dentro un altro pezzo |
 | facce degeneri | triangoli ad area quasi nulla. Vengono contati e non tolti, perché toglierli aprirebbe un buco |
 
 Di ogni foro passante si misura il punto più stretto, cercato lungo il tunnel fino a 15 mm per lato:
@@ -181,6 +184,7 @@ La mesh è «chiusa e sana» se non ha buchi, spigoli non-manifold, facce incroc
 
 ## Limiti noti
 
+- **Zone sottili.** Vengono solo segnalate: il programma non le ispessisce. Quelle più piccole di qualche decimo di mm² possono sfuggire alla stima.
 - **Buchi grandi.** Su una superficie curva il tappo resta quasi piatto, non ne continua la curvatura: il programma lo segnala. Se il bordo è molto frastagliato il tappo può incrociare la parete; in quel caso interviene il voxel remesh.
 - **Superfici che non si possono chiudere**, come quelle con spigoli non-manifold sul bordo. Passano dal voxel remesh, che può farle sparire: allora il programma si ferma con un errore e non scrive nulla. Se la mesh ha più parti e ne sparisce solo una, lo segnala il numero di componenti.
 - **Memoria.** Circa 4 GB per 7 milioni di triangoli in uscita.

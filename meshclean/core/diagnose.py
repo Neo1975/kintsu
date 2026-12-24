@@ -1,14 +1,14 @@
-"""Diagnosi: topologia, buchi, gusci, autointersezioni e spessori."""
+"""Diagnosi: topologia, buchi, gusci e autointersezioni. Gli spessori stanno in thickness."""
 
 import igl
 import numpy as np
 import trimesh
 
+from . import thickness
 from .holes import measure_holes, trace_holes
 from .orient import count_shells
 from .topology import Edges, build_edges, count_fans, cross_products, label_graph
 
-THICKNESS_SAMPLES = 200_000
 # Un triangolo è degenere se l'altezza è sotto questa frazione del lato maggiore.
 DEGENERATE_RATIO = 1e-6
 # Tratto trascurato alle estremità di ogni spigolo nella ricerca delle autointersezioni.
@@ -125,36 +125,6 @@ def self_intersections(vertices: np.ndarray, faces: np.ndarray, edges: Edges, tr
     return {"self_intersecting_faces": len(involved), "self_intersection_example_mm": where, "crossed_faces": involved}
 
 
-def thickness(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, tree: igl.AABB, limit_mm: float) -> dict:
-    """Stima gli spessori: raggi lungo la normale interna da punti distribuiti sull'area."""
-    double_area = np.linalg.norm(normals, axis=1)
-    random = np.random.default_rng(0)  # stesso file, stesso risultato
-    cumulative = np.cumsum(double_area)
-    picked = np.searchsorted(cumulative, random.random(THICKNESS_SAMPLES) * cumulative[-1], side="right")
-    picked = np.minimum(picked, len(faces) - 1)
-    picked = picked[double_area[picked] > 0]
-    u, v = random.random((2, len(picked)))
-    outside = u + v > 1
-    u[outside], v[outside] = 1 - u[outside], 1 - v[outside]
-    a, b, c = (vertices[faces[picked, i]] for i in range(3))
-    points = a + u[:, None] * (b - a) + v[:, None] * (c - a)
-    inward = -normals[picked] / double_area[picked, None]
-    offset = 1e-6 * np.linalg.norm(np.ptp(vertices, axis=0))
-    hit, distance, _ = tree.intersect_ray_first(vertices, faces, points + offset * inward, inward)
-    found = np.asarray(hit) >= 0
-    distance, points = np.asarray(distance)[found] + offset, points[found]
-    if len(distance) == 0:
-        return {"limit_mm": limit_mm, "min_mm": None, "p1_mm": None, "median_mm": None, "thin_area_ratio": None, "thinnest_mm": None}
-    return {
-        "limit_mm": limit_mm,
-        "min_mm": float(distance.min()),
-        "p1_mm": float(np.percentile(distance, 1)),
-        "median_mm": float(np.median(distance)),
-        "thin_area_ratio": float((distance < limit_mm).mean()),
-        "thinnest_mm": points[distance.argmin()].tolist(),
-    }
-
-
 def add_walls(vertices: np.ndarray, faces: np.ndarray, holes: list[dict]) -> None:
     """Spessore minimo del materiale attorno a ogni foro: dice se a chiuderlo è solo un filo."""
     if not holes:
@@ -227,8 +197,8 @@ def set_verdict(info: dict) -> None:
     info["healthy"] = not info["defects"]
 
 
-def inspect(mesh: trimesh.Trimesh, min_thickness_mm: float) -> dict:
-    """Diagnosi di una mesh normalizzata, esclusa la misura dei fori passanti."""
+def inspect(mesh: trimesh.Trimesh, min_thickness_mm: float | None) -> dict:
+    """Diagnosi di una mesh normalizzata, esclusa la misura dei fori passanti. Con None salta gli spessori."""
     vertices, faces = as_arrays(mesh)
     edges = build_edges(faces, len(vertices))
     normals = cross_products(vertices, faces)
@@ -241,7 +211,8 @@ def inspect(mesh: trimesh.Trimesh, min_thickness_mm: float) -> dict:
     tree = igl.AABB()
     tree.init(vertices, faces)
     info.update(self_intersections(vertices, faces, edges, tree))
-    info["thickness"] = thickness(vertices, faces, normals, tree, min_thickness_mm)
+    if min_thickness_mm:
+        info["thickness"] = thickness.measure(vertices, faces, normals, tree, min_thickness_mm)
     return info
 
 

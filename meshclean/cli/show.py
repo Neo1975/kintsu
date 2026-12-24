@@ -3,6 +3,7 @@
 MAX_SHOWN_WIDE_HOLES = 10
 MAX_SHOWN_BENT = 5
 MAX_SHOWN_FILLED = 5
+MAX_SHOWN_THIN = 5
 MAX_SHOWN_SHEETS = 3
 # Un buco è ampio se il suo tappo supera questa quota della superficie.
 MIN_WIDE_CAP = 1e-3
@@ -50,6 +51,19 @@ def show_holes(info: dict) -> None:
             print(f"  ... altri {len(listed) - shown} più larghi, nel rapporto")
 
 
+def show_thickness(thickness: dict) -> None:
+    if thickness["min_mm"] is None:
+        return
+    print(f"  spessore (mm)          mediano {thickness['median_mm']:.2f}, 1% più sottile sotto {thickness['p1_mm']:.2f}")
+    zones = thickness.get("thin_zones", [])
+    if not zones:
+        print(f"  sotto {thickness['limit_mm']:g} mm            nessuna zona")
+        return
+    print(f"  sotto {thickness['limit_mm']:g} mm            {len(zones)} zone, {thickness['thin_area_ratio']:.2%} della superficie")
+    for zone in zones[:MAX_SHOWN_THIN]:
+        print(f"    {zone['area_mm2']:6.1f} mm2 in {point(zone['center_mm'])}: spessore da {zone['thickness_mm']:.2f} mm")
+
+
 def show_diagnosis(info: dict, cleaning: dict) -> None:
     show_topology("Originale", info)
     print(f"  cavità interne         {info['cavities']}")
@@ -59,10 +73,7 @@ def show_diagnosis(info: dict, cleaning: dict) -> None:
     if fixed := info.get("untangled"):
         print(f"  sistemati              {fixed['spots']} punti con facce incrociate o degeneri, {fixed['pinches_split']} vertici strozzati")
         print(f"                         spostamento massimo {fixed['max_shift_mm']:.3f} mm, non riusciti {fixed['spots_failed']}")
-    thickness = info["thickness"]
-    if thickness["min_mm"] is not None:
-        print(f"  spessore (mm)          mediano {thickness['median_mm']:.2f}, 1% più sottile sotto {thickness['p1_mm']:.2f}")
-        print(f"  sotto {thickness['limit_mm']:.1f} mm           {thickness['thin_area_ratio']:.2%} della superficie")
+    show_thickness(info["thickness"])
     if opened := info.get("opened"):
         print(f"  buchi chiusi           {len(opened['filled'])}, frammenti aperti tolti {opened['scraps_removed']}")
         for hole in opened["filled"][:MAX_SHOWN_FILLED]:
@@ -119,10 +130,7 @@ def diagnosis_warnings(info: dict) -> list[str]:
             )
     if info["cavities"]:
         warnings.append(f"il modello ha {info['cavities']} cavità interne. Il voxel remesh, se serve, le riempie.")
-    thickness = info["thickness"]
-    if thickness["thin_area_ratio"]:
-        warnings.append(
-            f"zone sotto {thickness['limit_mm']:.1f} mm: il punto più sottile ({thickness['min_mm']:.2f} mm) "
-            f"è in {point(thickness['thinnest_mm'])}. Punte e bordi affilati risultano sempre sottili."
-        )
+    if zones := info["thickness"].get("thin_zones"):
+        count = "1 zona è più sottile" if len(zones) == 1 else f"{len(zones)} zone sono più sottili"
+        warnings.append(f"{count} di {info['thickness']['limit_mm']:g} mm: in stampa possono rompersi o mancare. La più ampia è in {point(zones[0]['center_mm'])}.")
     return warnings

@@ -238,7 +238,7 @@ class ReportTest(unittest.TestCase):
         report, text = self.report(source, "--size", "50", "--diagnose", "--process", "filament")
         self.assertEqual(len(list((self.folder / "out").iterdir())), 1)
         self.assertEqual(report["diagnosis"]["thickness"]["limit_mm"], 1.0)
-        self.assertTrue(any("sotto 1.0 mm" in warning for warning in report["warnings"]))
+        self.assertTrue(any("più sottile di 1 mm" in warning for warning in report["warnings"]))
         self.assertIn("chiusa e sana", text)
 
     def test_full_run_and_failure_are_reported(self):
