@@ -104,3 +104,17 @@ def save_stl(mesh: trimesh.Trimesh, path: Path) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     mesh.export(path, file_type="stl")
+
+
+def shift_colors(shift: np.ndarray, full_mm: float) -> np.ndarray:
+    """Colori RGB: rosso dove si è aggiunto materiale, blu dove si è tolto, pieni da full_mm in su."""
+    level = np.clip(shift / full_mm, -1, 1)[:, None]
+    neutral, more, less = np.array([225, 225, 225]), np.array([196, 32, 32]), np.array([32, 72, 200])
+    return np.round(neutral + np.abs(level) * (np.where(level > 0, more, less) - neutral)).astype(np.uint8)
+
+
+def save_colored_ply(mesh: trimesh.Trimesh, shift: np.ndarray, full_mm: float, path: Path) -> None:
+    """Scrive un PLY binario con la mappa a colori degli spostamenti."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    trimesh.Trimesh(mesh.vertices, mesh.faces, vertex_colors=shift_colors(shift, full_mm), process=False).export(path)

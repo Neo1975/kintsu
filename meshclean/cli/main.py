@@ -9,7 +9,7 @@ from meshclean.core import io
 from meshclean.core.errors import MeshcleanError
 from meshclean.review.server import open_review
 
-from .job import DEFAULT_VOXEL_MM, MIN_THICKNESS_MM, TOLERANCE_MM, Settings, process, rebuild
+from .job import DEFAULT_FLATTEN_MM, DEFAULT_VOXEL_MM, MIN_THICKNESS_MM, TOLERANCE_MM, Settings, process, rebuild
 
 # Un foro passante fino a questo diametro è un difetto.
 HOLE_LIMIT_MM = 1.0
@@ -46,6 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
     amount.add_argument("--tolerance", type=positive_mm, metavar="MM", help="scostamento ammesso, al posto di --quality")
     amount.add_argument("--faces", type=face_count, metavar="N", help="numero di facce finale, al posto della tolleranza")
     amount.add_argument("--no-decimate", action="store_true", help="non riduce le facce")
+    parser.add_argument("--flatten", choices=["planes", "all"], help="toglie le ondulazioni leggere: solo dalle zone piane, o anche da quelle curve (predefinito: no)")
+    parser.add_argument("--flatten-limit", type=positive_mm, metavar="MM", help=f"spostamento massimo della spianatura (predefinito: {DEFAULT_FLATTEN_MM:g})")
     parser.add_argument("-o", "--output", type=Path, default=Path("out"), metavar="CARTELLA", help="cartella di uscita (predefinita: out)")
     return parser
 
@@ -55,6 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.size is None and not args.input.is_dir():
         parser.error("con un file serve --size: il lato maggiore del modello finito, in mm")
+    if args.flatten_limit and not args.flatten:
+        parser.error("--flatten-limit serve solo insieme a --flatten")
     try:
         if args.input.is_dir():
             open_review(args.input, rebuild)
@@ -64,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
                 hole_limit=args.hole_limit, voxel=args.voxel, up=args.up or io.UP_AXIS.get(args.input.suffix.lower(), "y"),
                 diagnose_only=args.diagnose, review=args.review,
                 quality=args.quality, tolerance=args.tolerance, faces=args.faces, decimate=not args.no_decimate,
+                flatten=args.flatten, flatten_limit=args.flatten_limit or DEFAULT_FLATTEN_MM,
             )
             if folder := process(settings):
                 open_review(folder, rebuild)

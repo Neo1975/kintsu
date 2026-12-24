@@ -48,10 +48,19 @@ const markers = new THREE.Group(), loops = new THREE.Group();
 scene.add(markers, loops);
 
 let data, view, lightMesh, patchMesh;
-let selected = null;      // { kind: "hole" | "spot" | "point", index, center, radius }
+let selected = null;      // { kind: "hole" | "closed" | "spots" | "bent" | "point", index, center, radius }
 let request = 0;          // per scartare le risposte arrivate tardi
 let flight = null;
 let size = 1;
+
+// Colori della spianatura: gli stessi della legenda in style.css.
+const NEUTRAL = new THREE.Color(0xe1e1e1), ADDED = new THREE.Color(0xc42020), REMOVED = new THREE.Color(0x2048c8);
+const fullColor = () => view.flattening.limit_mm / 2;
+function paint(geometry, shift) {
+  const colors = new Float32Array(shift.length * 3), color = new THREE.Color();
+  shift.forEach((value, i) => color.lerpColors(NEUTRAL, value > 0 ? ADDED : REMOVED, Math.min(1, Math.abs(value) / fullColor())).toArray(colors, i * 3));
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+}
 
 function readGeometry(buffer) {
   const [n, faces] = new Uint32Array(buffer, 0, 2);
@@ -59,6 +68,8 @@ function readGeometry(buffer) {
   geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(buffer, 8, n * 3), 3));
   geometry.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(buffer, 8 + n * 12, n * 3), 3));
   geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(buffer, 8 + n * 24, faces * 3), 1));
+  const end = 8 + n * 24 + faces * 12;
+  if (buffer.byteLength > end) paint(geometry, new Float32Array(buffer, end, n));
   return geometry;
 }
 
@@ -90,9 +101,17 @@ const lost = () => say("Il programma non risponde più. Riapri la pagina dal pro
 async function openView(name) {
   const mine = ++request;
   say("Carico il modello…");
-  const geometry = readGeometry(await (await fetchOk(`/light?view=${name}`)).arrayBuffer());
-  if (mine !== request) return geometry.dispose();
+  const buffer = await (await fetchOk(`/light?view=${name}`)).arrayBuffer();
+  if (mine !== request) return;
   view = data.views.find((item) => item.name === name);
+  const geometry = readGeometry(buffer);
+  for (const material of [lightMaterial, patchMaterial]) {
+    material.vertexColors = Boolean(view.flattening);
+    material.color.set(view.flattening ? 0xffffff : 0xb9bec6);
+    material.needsUpdate = true;
+  }
+  $("legend").hidden = !view.flattening;
+  if (view.flattening) [$("less").textContent, $("more").textContent] = ["−", "+"].map((sign) => `${sign}${mm(fullColor())} mm`);
   selected = null;
   setCut(false);
   zone.radius.value = 0;
@@ -143,11 +162,14 @@ function bestSide(center, axis, filled) {
     const free = filled ? -(hits[0]?.distance ?? 0) : hits[0]?.distance ?? Infinity;
     if (!best || free > best.free) best = { direction, free };
   }
-  // Appena di lato: guardando dritto non si percepisce la profondità.
-  const aside = new THREE.Vector3(0, 0, 1).cross(best.direction);
-  if (aside.lengthSq() < 1e-6) aside.set(1, 0, 0);
-  best.direction.addScaledVector(aside.normalize(), 0.25);
   return best;
+}
+
+// Appena di lato: guardando dritto non si percepisce la profondità.
+function tilt(direction) {
+  const aside = new THREE.Vector3(0, 0, 1).cross(direction);
+  if (aside.lengthSq() < 1e-6) aside.set(1, 0, 0);
+  return direction.addScaledVector(aside.normalize(), 0.25);
 }
 
 async function select(kind, index, center, reach, axis) {
@@ -158,15 +180,18 @@ async function select(kind, index, center, reach, axis) {
   $("depth").value = 0;
   draw();
   const distance = Math.max(radius * 2.6, reach * 5);
-  const side = axis && bestSide(point, new THREE.Vector3(...axis), kind === "closed");
+  const straight = axis && new THREE.Vector3(...axis);
+  // Per i punti della spianatura axis è già il verso esterno.
+  const side = axis && (kind in OUTWARD ? { direction: straight, free: Infinity } : bestSide(point, straight, kind === "closed"));
   // Se il materiale copre la vista, la sezione lo toglie: altrimenti si guarderebbe da dentro il solido.
   if (side) setCut(kind !== "closed" && side.free < distance);
-  fly(point, side ? side.direction : camera.position.clone().sub(controls.target), distance);
+  fly(point, side ? tilt(side.direction) : camera.position.clone().sub(controls.target), distance);
   try {
     const query = new URLSearchParams({ view: view.name, x: center[0], y: center[1], z: center[2], r: radius });
     const response = await fetchOk(`/patch?${query}`);
-    const geometry = readGeometry(await response.arrayBuffer());
-    if (mine !== request) return geometry.dispose();
+    const buffer = await response.arrayBuffer();
+    if (mine !== request) return;
+    const geometry = readGeometry(buffer);
     patchMesh = swap(patchMesh, geometry, patchMaterial);
     zone.center.value.copy(point);
     zone.radius.value = Number(response.headers.get("X-Radius"));
@@ -179,7 +204,11 @@ const selectHole = (index) => {
   const hole = view.holes[index];
   return select("hole", index, hole.center_mm, hole.diameter_mm / 2, hole.axis);
 };
-const selectSpot = (index) => select("spot", index, view.spots[index].center_mm, view.spots[index].radius_mm);
+const OUTWARD = { spots: true, bent: true };
+const selectSpot = (key, index) => {
+  const spot = view[key][index];
+  return select(key, index, spot.center_mm, spot.radius_mm, spot.axis);
+};
 
 // --- elenco e segni ----------------------------------------------------------------------
 
@@ -214,9 +243,9 @@ function holeRow(hole, index) {
 }
 
 function draw() {
-  const limit = view.limit_mm.toString().replace(".", ",");
   const list = $("list"), scroll = list.scrollTop;
   list.replaceChildren();
+  const limit = view.limit_mm?.toString().replace(".", ",");
   const groups = [[`Fino a ${limit} mm`, true], [`Più larghi di ${limit} mm`, false]];
   for (const [title, small] of groups) {
     const rows = view.holes.map((hole, index) => [hole, index]).filter(([hole]) => hole.small === small);
@@ -231,11 +260,13 @@ function draw() {
       list.append(row);
     });
   }
-  if (view.spots.length) {
-    list.append(element("h2", { textContent: "Altri punti da guardare" }));
-    view.spots.forEach((spot, index) => {
-      const row = element("div", { className: "row" }, element("button", { type: "button", className: "go plain", textContent: spot.label, onclick: () => selectSpot(index) }));
-      row.dataset.key = `spot${index}`;
+  const extra = [["spots", view.flattening ? "Da guardare" : "Altri punti da guardare"], ["bent", "Quasi piane, lasciate com'erano"]];
+  for (const [key, title] of extra) {
+    if (!view[key]?.length) continue;
+    list.append(element("h2", { textContent: title }));
+    view[key].forEach((spot, index) => {
+      const row = element("div", { className: "row" }, element("button", { type: "button", className: "go plain", textContent: spot.label, onclick: () => selectSpot(key, index) }));
+      row.dataset.key = `${key}${index}`;
       list.append(row);
     });
   }
@@ -245,6 +276,18 @@ function draw() {
     current.classList.add("selected");
     current.scrollIntoView({ block: "nearest" });
   }
+  $("summary").textContent = view.flattening ? aboutFlattening(view.flattening) : aboutHoles();
+  drawFocus();
+  drawMarks();
+}
+
+function aboutFlattening({ limit_mm, curves, planes, planes_area_ratio, mean_mm }) {
+  return `Quanto si è spostata la superficie, al massimo ${mm(limit_mm)} mm: in rosso il materiale aggiunto, in blu quello tolto. `
+    + `Spianate ${planes} zone piane, il ${Math.round(planes_area_ratio * 100)}% della superficie${curves ? ", e lisciate quelle curve" : ""}. `
+    + `Spostamento medio ${mean_mm.toFixed(3).replace(".", ",")} mm. Le facce sono ancora quelle di prima della riduzione.`;
+}
+
+function aboutHoles() {
   const counted = (kind) => view.holes.filter((hole) => kindOf(hole) === kind).length;
   const parts = [];
   if (view.through_holes === null) parts.push("I fori passanti si possono contare solo su una superficie chiusa e senza spigoli non-manifold.");
@@ -258,9 +301,7 @@ function draw() {
   }
   if (view.unmeasured) parts.push(`${view.unmeasured} non sono stati misurati e mancano dall'elenco.`);
   if (!view.reliable) parts.push("L'elenco può contenere errori: in qualche punto la superficie si sfiora o attraversa sé stessa.");
-  $("summary").textContent = parts.join(" ").replaceAll(" ,", ",").replaceAll(" .", ".");
-  drawFocus();
-  drawMarks();
+  return parts.join(" ").replaceAll(" ,", ",").replaceAll(" .", ".");
 }
 
 function drawFocus() {

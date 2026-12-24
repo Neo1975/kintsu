@@ -2,7 +2,7 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M3, più la riparazione dei singoli difetti anticipata da M5.** Legge la mesh, la pulisce, ne fa la diagnosi, scioglie gli incroci, chiude i fori passanti scelti, riduce le facce entro una tolleranza e scrive un STL in mm e un rapporto JSON. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
+**Stato: fase M4, più la riparazione dei singoli difetti anticipata da M5.** Legge la mesh, la pulisce, ne fa la diagnosi, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza e scrive un STL in mm e un rapporto JSON. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
 Non chiude ancora i buchi delle mesh aperte e non sceglie da solo il lato del voxel.
 
 ## Installazione su Windows 11
@@ -73,6 +73,8 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--tolerance` | lo scostamento ammesso in mm, al posto di `--quality` |
 | `--faces` | numero di facce finale, al posto della tolleranza |
 | `--no-decimate` | non riduce le facce |
+| `--flatten` | `planes` spiana le zone piane, `all` toglie le ondulazioni anche da quelle curve. Senza, la superficie non viene spianata |
+| `--flatten-limit` | spostamento massimo della spianatura in mm. Predefinito 0,2 |
 | `--hole-limit` | i fori passanti fino a questo diametro in mm sono difetti. Predefinito 1 |
 | `--up` | asse verso l'alto nel file, `y` o `z`. Predefinito: `y` per GLB, glTF e OBJ, `z` per STL e PLY |
 | `--voxel` | esegue comunque il voxel remesh, con questo lato in mm. Senza, si usa solo se serve: a 0,2 mm, ingrandito da solo se servirebbero più di 10 milioni di triangoli |
@@ -88,6 +90,7 @@ Con `--diagnose` si apre prima di riparare: scegli i fori e poi premi «Ripara»
 - **Chiudi / Tieni**: i fori fino alla soglia partono da «Chiudi», gli altri da «Tieni». Un secondo clic sulla tua scelta la annulla.
 - **Ripara con queste scelte** rifà la riparazione e l'STL, senza ripetere la diagnosi.
 - **Dopo la riparazione** mostra il risultato e l'elenco dei fori chiusi: un clic porta sul punto riparato. Se è servito il voxel remesh la vista si chiama **Dopo il voxel**: distingue i fori già presenti nell'originale da quelli creati dal voxel remesh.
+- **Spianatura**, solo con `--flatten`: mostra di quanto si è spostata la superficie. Rosso è materiale aggiunto, blu materiale tolto. Elenca anche le zone quasi piane lasciate com'erano.
 - **Ho finito** chiude la revisione. Anche `Ctrl+C` nel prompt va bene: ogni scelta è già salvata.
 
 Le scelte stanno in `out\drago_choices.json` e valgono anche per le esecuzioni successive, pure con un `--size` diverso. Un foro si riconosce dal tunnel in cui sta, anche se il suo punto più stretto viene misurato altrove.
@@ -110,6 +113,25 @@ Tutto resta sul computer: la pagina è servita da un indirizzo locale e non usa 
 
 Il voxel remesh parte da solo se la mesh è aperta, ha spigoli non-manifold o gusci senza un dentro e un fuori, oppure se resta incrociato più dello 0,01% delle facce.
 
+## Spianatura
+
+I modelli fatti con l'IA hanno spesso facce che dovrebbero essere piane e invece ondeggiano di qualche centesimo di millimetro. Con `--flatten` si correggono dopo la riparazione e prima di ridurre le facce:
+
+```bat
+python -m meshclean "C:\percorso\drago.glb" --size 180 --flatten planes --review
+```
+
+- **Zone piane** (`planes` e `all`): ogni zona va sul piano che le passa più vicino. Se è inclinata di meno di 1,5° e basta spostarla entro il limite, diventa orizzontale.
+- **Superfici curve** (solo `all`): si tolgono le ondulazioni lunghe fino a circa 10 mm. Funziona meglio al centro delle superfici ampie: accanto a spigoli e dettagli, per circa 3 mm, la superficie resta com'era.
+- **Nessun punto si sposta più del limite.** Un rilievo più alto del limite è considerato voluto e resta intero.
+- **Spigoli, fori e dettagli** restano al loro posto. Il numero di facce, componenti e fori non cambia.
+- Dove due pareti vicine si incrocerebbero, la superficie torna com'era.
+- **Zone quasi piane.** Se una faccia è incurvata nel suo insieme e servirebbe più del limite, resta com'è. Il programma le elenca con lo spostamento necessario: se la vuoi piana, rilancia con un `--flatten-limit` più alto.
+
+`all` può attenuare anche un rilievo sfumato alto pochi centesimi di millimetro, che non si distingue da un'ondulazione. Su personaggi e forme organiche controlla la vista **Spianatura** prima di stampare.
+
+La stessa mappa a colori è salvata in `out\drago_flatten.ply`, che si apre con qualunque visualizzatore 3D. I colori sono pieni da metà del limite in su. Dopo la spianatura gli spessori vengono ricontrollati; la tolleranza della decimazione vale rispetto alla superficie spianata.
+
 ## Decimazione
 
 Alla fine le facce vengono ridotte al minimo che rispetta la tolleranza:
@@ -128,7 +150,7 @@ Lo scostamento si misura su 200.000 punti per verso, dal risultato all'originale
 Dove la riduzione crea un difetto, per esempio tra due pareti quasi a contatto o su una briciola minuscola, la superficie resta densa solo in quel punto e il resto si riduce lo stesso. L'elenco dei tentativi indica quante sono queste zone protette.
 Se nessun tentativo è buono, il file resta con tutte le facce e il programma lo segnala.
 
-Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indicato anche lo scostamento totale, voxel compreso.
+Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indicato anche lo scostamento totale, voxel ed eventuale spianatura compresi.
 
 ## Come leggere la diagnosi
 

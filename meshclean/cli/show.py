@@ -1,6 +1,7 @@
 """Testi della riga di comando."""
 
 MAX_SHOWN_WIDE_HOLES = 10
+MAX_SHOWN_BENT = 5
 
 
 def point(values: list[float]) -> str:
@@ -71,6 +72,21 @@ def show_diagnosis(info: dict, cleaning: dict) -> None:
         print("\nEsito: mesh da riparare.")
         for defect in info["defects"]:
             print(f"  - {defect}")
+
+
+def show_flattening(metrics: dict) -> None:
+    if not metrics["planes"]:
+        print("  zone piane             nessuna abbastanza ampia")
+    else:
+        print(f"  zone piane             {metrics['planes']}, il {metrics['planes_area_ratio']:.0%} della superficie, {metrics['planes_levelled']} messe in orizzontale")
+        print(f"  distanza dal piano     in media {metrics['planes_rms_before_mm']:.4f} mm prima, {metrics['planes_rms_after_mm']:.4f} dopo")
+    print(f"  spostamento (mm)       medio {metrics['mean_mm']:.4f}, 99% entro {metrics['p99_mm']:.3f}, massimo {metrics['max_mm']:.3f}")
+    if metrics["holes_max_change_mm"] >= 0.005:
+        print(f"  fori passanti          il diametro cambia al massimo di {metrics['holes_max_change_mm']:.2f} mm")
+    if bent := metrics["bent_planes"]:
+        print(f"  zone quasi piane       {len(bent)}, lasciate com'erano perché servirebbe più del limite:")
+        for plane in bent[:MAX_SHOWN_BENT]:
+            print(f"    {plane['area_mm2'] / 100:6.1f} cm2 in {point(plane['center_mm'])}: circa {plane['needed_mm']:.2f} mm")
 
 
 def hole_warnings(info: dict) -> list[str]:

@@ -106,7 +106,7 @@ class ChoicesTest(unittest.TestCase):
 class LightTest(unittest.TestCase):
     def test_light_copy_keeps_the_shape(self):
         ball = icosphere(6, 10)
-        vertices, normals, faces = data.lighten(np.asarray(ball.vertices), np.asarray(ball.faces), 10_000)
+        vertices, normals, faces, _ = data.lighten(np.asarray(ball.vertices), np.asarray(ball.faces), target=10_000)
         self.assertLess(len(faces), 15_000)
         self.assertGreater(len(faces), 3_000)
         np.testing.assert_allclose(np.linalg.norm(vertices, axis=1), 10, atol=0.1)

@@ -17,11 +17,12 @@ LIGHT_TRIANGLES = 600_000
 PATCH_TRIANGLES = 1_500_000
 
 
-def pack(vertices: np.ndarray, normals: np.ndarray, faces: np.ndarray) -> bytes:
-    """Formato letto dalla pagina: due conteggi, poi vertici, normali e indici."""
+def pack(vertices: np.ndarray, normals: np.ndarray, faces: np.ndarray, shift: np.ndarray | None = None) -> bytes:
+    """Formato letto dalla pagina: due conteggi, poi vertici, normali, indici e, se ci sono, gli spostamenti."""
     return b"".join([
         np.array([len(vertices), len(faces)], dtype="<u4").tobytes(),
         vertices.astype("<f4").tobytes(), normals.astype("<f4").tobytes(), faces.astype("<u4").tobytes(),
+        b"" if shift is None else shift.astype("<f4").tobytes(),
     ])
 
 
@@ -29,7 +30,7 @@ def unit(vectors: np.ndarray) -> np.ndarray:
     return vectors / np.maximum(np.linalg.norm(vectors, axis=1), np.finfo(float).tiny)[:, None]
 
 
-def lighten(vertices: np.ndarray, faces: np.ndarray, target: int = LIGHT_TRIANGLES) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def lighten(vertices: np.ndarray, faces: np.ndarray, shift: np.ndarray | None = None, target: int = LIGHT_TRIANGLES) -> tuple:
     """Copia leggera, solo da guardare: unisce i vertici che cadono nello stesso cubetto.
 
     Le normali sono la somma di quelle originali, quindi le ombre restano dettagliate.
@@ -43,15 +44,18 @@ def lighten(vertices: np.ndarray, faces: np.ndarray, target: int = LIGHT_TRIANGL
         # Con meno di 2^20 cubetti per lato la chiave sta in 63 bit.
         side = max(np.sqrt(3 * area / target), np.ptp(vertices, axis=0).max() / 2**19)
         cell = ((vertices - low) / side).astype(np.int64)
-        facing = (normals > 0) @ np.array([1, 2, 4])
+        # Su una faccia piana parallela a un asse il segno delle componenti nulle sarebbe casuale.
+        facing = (unit(normals) > -0.02) @ np.array([1, 2, 4])
         key = (((cell[:, 0] << 20 | cell[:, 1]) << 20 | cell[:, 2]) << 3) | facing
         _, group, size = np.unique(key, return_inverse=True, return_counts=True)
         vertices = np.column_stack([np.bincount(group, weights=vertices[:, axis]) for axis in range(3)]) / size[:, None]
         normals = np.column_stack([np.bincount(group, weights=normals[:, axis]) for axis in range(3)])
+        if shift is not None:
+            shift = np.bincount(group, weights=shift) / size
         faces = group[faces]
         a, b, c = faces.T
         faces = drop_duplicates(faces[(a != b) & (b != c) & (c != a)])
-    return vertices, unit(normals), faces
+    return vertices, unit(normals), faces, shift
 
 
 class Detail:
@@ -61,6 +65,8 @@ class Detail:
         # Letti per intero: su Windows un file mappato in memoria non si può riscrivere.
         self.vertices = np.load(folder / f"{name}_vertices.npy")
         self.faces = np.load(folder / f"{name}_faces.npy")
+        shift = folder / f"{name}_shift.npy"
+        self.shift = np.load(shift) if shift.is_file() else None
 
     def patch(self, center: np.ndarray, radius: float) -> tuple[float, bytes]:
         """Facce che toccano la sfera data, e il raggio davvero coperto."""
@@ -77,7 +83,7 @@ class Detail:
         used, faces = np.unique(self.faces[chosen], return_inverse=True)
         vertices, faces = np.asarray(self.vertices[used], dtype=np.float64), faces.reshape(-1, 3)
         normals = unit(vertex_sum(cross_products(vertices, faces), faces, len(vertices)))
-        return radius, pack(vertices, normals, faces)
+        return radius, pack(vertices, normals, faces, None if self.shift is None else self.shift[used])
 
 
 def comma(value: float, digits: int) -> str:
@@ -100,21 +106,41 @@ def spots(info: dict) -> list[dict]:
     return found
 
 
-def save_view(folder: Path, name: str, title: str, mesh: trimesh.Trimesh, info: dict) -> dict:
-    """Scrive la geometria di una vista e restituisce la sua descrizione per la pagina."""
+def save_geometry(folder: Path, name: str, vertices: np.ndarray, faces: np.ndarray, shift: np.ndarray | None = None) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
-    vertices, faces = compact(np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int64))
     np.save(folder / f"{name}_vertices.npy", vertices.astype(np.float32))
     np.save(folder / f"{name}_faces.npy", faces.astype(np.int32))
-    (folder / f"{name}_light.bin").write_bytes(pack(*lighten(vertices, faces)))
+    if shift is not None:
+        np.save(folder / f"{name}_shift.npy", shift.astype(np.float32))
+    (folder / f"{name}_light.bin").write_bytes(pack(*lighten(vertices, faces, shift)))
+    return {"name": name, "triangles": len(faces), "low_mm": vertices.min(axis=0).tolist(), "high_mm": vertices.max(axis=0).tolist()}
+
+
+def save_view(folder: Path, name: str, title: str, mesh: trimesh.Trimesh, info: dict) -> dict:
+    """Scrive la geometria di una vista e restituisce la sua descrizione per la pagina."""
+    vertices, faces = compact(np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int64))
+    view = save_geometry(folder, name, vertices, faces)
     holes = [{**for_json(hole), "loop": np.round(hole["loop"], 4).tolist(), "loop_index": hole["loop_index"].tolist()} for hole in info["through_hole_list"]]
     return {
-        "name": name, "title": title, "triangles": len(faces),
-        "low_mm": vertices.min(axis=0).tolist(), "high_mm": vertices.max(axis=0).tolist(),
+        **view, "title": title,
         "through_holes": info["through_holes"], "unmeasured": info["unmeasured_through_holes"],
         "reliable": info["through_holes_reliable"], "limit_mm": info["through_hole_limit_mm"],
         "holes": holes, "closed": info.get("closed_holes", []), "spots": spots(info),
     }
+
+
+def save_shifts(folder: Path, mesh: trimesh.Trimesh, shift: np.ndarray, metrics: dict) -> dict:
+    """Vista della spianatura: la mesh spianata, prima della decimazione, colorata secondo gli spostamenti."""
+    used, faces = np.unique(mesh.faces, return_inverse=True)
+    view = save_geometry(folder, "flatten", np.asarray(mesh.vertices)[used], faces.reshape(-1, 3), shift[used])
+    spots = [{"label": f"Spostamento massimo, {comma(metrics['max_mm'], 2)} mm", "center_mm": metrics["max_at_mm"], "axis": metrics["max_normal"], "radius_mm": 1.5}]
+    bent = [
+        {"label": f"{comma(plane['area_mm2'] / 100, 1)} cm² in cui servono circa {comma(plane['needed_mm'], 2)} mm",
+         "center_mm": plane["center_mm"], "axis": plane["normal"], "radius_mm": np.sqrt(plane["area_mm2"]) / 2}
+        for plane in metrics["bent_planes"]
+    ]
+    keys = ("limit_mm", "curves", "planes", "planes_area_ratio", "mean_mm")
+    return {**view, "title": "Spianatura", "holes": [], "closed": [], "spots": spots, "bent": bent, "flattening": {key: metrics[key] for key in keys}}
 
 
 def write_json(path: Path, value) -> None:
