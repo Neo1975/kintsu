@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from meshclean.core import decimate, diagnose, flatten, io, repair, report, voxel
+from meshclean.core import decimate, diagnose, fill, flatten, io, repair, report, voxel
 from meshclean.core.deviation import Reference
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.holes import describe
@@ -114,7 +114,13 @@ def inspect(settings: Settings, session: Session) -> tuple:
     raw = session.timed("lettura", io.load, path)
     mesh, cleaning = session.timed("normalizzazione", io.normalize, raw, settings.size, settings.up)
     del raw
-    before = session.timed("diagnosi", diagnose.inspect, mesh, MIN_THICKNESS_MM[settings.process])
+    low = MIN_THICKNESS_MM[settings.process]
+    before = session.timed("diagnosi", diagnose.inspect, mesh, low)
+    if before["holes"]:
+        # Si fa subito: su una superficie aperta non si contano i fori passanti né si misura il volume.
+        found = {key: before[key] for key in ("holes", "boundary_edges", "largest_holes")}
+        mesh, filled = session.timed("buchi", fill.fill_holes, mesh)
+        before = {**session.timed("diagnosi, chiusa", diagnose.inspect, mesh, low), "opened": {**found, **filled}}
     bad = len(before["crossed_faces"]) + len(before["flat_faces"])
     # Si fa prima di misurare i fori: gli incroci ne falsano l'elenco.
     if before["through_holes"] is not None and bad + before["pinched_vertices"]:

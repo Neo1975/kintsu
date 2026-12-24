@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
+from meshclean.core.diagnose import MAX_LISTED
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.io import drop_duplicates
 from meshclean.core.report import for_json
@@ -96,6 +97,10 @@ def spots(info: dict) -> list[dict]:
         {"label": f"Buco nella superficie, perimetro {comma(hole['perimeter_mm'], 1)} mm", "center_mm": hole["center_mm"],
          "radius_mm": hole["perimeter_mm"] / np.pi}
         for hole in info["largest_holes"]
+    ] + [
+        {"label": f"Buco già chiuso, perimetro {comma(hole['perimeter_mm'], 1)} mm", "center_mm": hole["center_mm"], "axis": hole["axis"],
+         "radius_mm": hole["perimeter_mm"] / np.pi / 2}
+        for hole in info.get("opened", {"filled": []})["filled"][:MAX_LISTED]
     ]
     if info.get("self_intersecting_faces") and info.get("untangled", {"spots_failed": 1})["spots_failed"]:
         found.append({"label": f"Facce incrociate ({info['self_intersecting_faces']}): un esempio",

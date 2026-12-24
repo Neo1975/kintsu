@@ -11,6 +11,7 @@ import trimesh
 
 from meshclean.cli.main import main
 from meshclean.core import diagnose, io, voxel
+from tests.shapes import moebius_strip
 
 
 def split_vertices(mesh):
@@ -95,12 +96,19 @@ class PrototypeTest(unittest.TestCase):
         self.assert_solid(info, components=2)
         self.assertAlmostEqual(info["volume_mm3"], 8008, places=3)
 
-    def test_open_mesh_fails_loudly(self):
+    def test_open_mesh_is_closed_before_the_voxels(self):
         sphere = trimesh.creation.icosphere(3, 1)
         sphere.update_faces(sphere.triangles_center[:, 1] < 0.8)
-        code, text, error = self.run_cli(sphere, "--size", "20", "--voxel", "0.5")
+        mesh, _ = self.convert(sphere, "--size", "20", "--voxel", "0.5")
+        info = diagnose.topology(mesh)
+        self.assert_solid(info)
+        # Sfera di raggio 10 senza la calotta alta 2.
+        self.assertAlmostEqual(info["volume_mm3"], np.pi * (4000 / 3 - 4 * (30 - 2) / 3), delta=80)
+
+    def test_surface_that_cannot_be_closed_fails_loudly(self):
+        code, text, error = self.run_cli(moebius_strip(), "--size", "20", "--voxel", "0.5")
         self.assertEqual(code, 1)
-        self.assertIn("originale è aperto", text)
+        self.assertIn("la superficie resta aperta", text)
         self.assertIn("sparire la superficie", error)
         self.assertEqual([p.name for p in (self.folder / "out").iterdir()], ["modello_report.json"])
 

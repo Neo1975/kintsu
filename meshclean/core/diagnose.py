@@ -212,7 +212,7 @@ def find_defects(info: dict) -> list[str]:
     if "untangled" in info and not info["untangled"]["spots_failed"]:
         crossed = 0
     checks = [
-        (info["holes"], "aperta: {} buchi"),
+        (info.get("opened", info)["holes"], "aperta: {} buchi"),
         (info["non_manifold_edges"], "{} spigoli non-manifold"),
         (info["non_orientable_shells"], "{} gusci senza un dentro e un fuori"),
         (crossed, "{} facce che si intersecano"),

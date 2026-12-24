@@ -44,3 +44,17 @@ def ball_with_handles(voxel=0.12):
         return np.maximum(np.minimum(np.minimum(ball, bridge), ring), -tunnel)
 
     return from_distance(distance, [-9] * 3, [13, 9, 13], voxel)
+
+
+def moebius_strip(steps=40):
+    """Nastro di Moebius: ha un solo bordo e nessun lato, quindi non si può chiudere in un solido."""
+    angle = np.linspace(0, 2 * np.pi, steps, endpoint=False)
+    rows = [np.column_stack([(10 + w * np.cos(angle / 2)) * np.cos(angle), (10 + w * np.cos(angle / 2)) * np.sin(angle),
+                             w * np.sin(angle / 2)]) for w in (-2, 2)]
+    i = np.arange(steps)
+    j = i + 1
+    # Dopo un giro i due bordi si scambiano.
+    low = np.where(j < steps, j, steps)
+    high = np.where(j < steps, j + steps, 0)
+    faces = np.concatenate([np.column_stack([i, low, high]), np.column_stack([i, high, i + steps])])
+    return trimesh.Trimesh(np.concatenate(rows), faces, process=False)

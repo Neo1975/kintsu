@@ -2,6 +2,10 @@
 
 MAX_SHOWN_WIDE_HOLES = 10
 MAX_SHOWN_BENT = 5
+MAX_SHOWN_FILLED = 5
+MAX_SHOWN_SHEETS = 3
+# Un buco è ampio se il suo tappo supera questa quota della superficie.
+MIN_WIDE_CAP = 1e-3
 
 
 def point(values: list[float]) -> str:
@@ -18,7 +22,7 @@ def show_topology(title: str, info: dict) -> None:
     print(f"  volume (cm3)           {info['volume_mm3'] / 1000:.2f}{'' if info['closed'] else '  (indicativo: mesh aperta)'}")
     print(f"  spigolo mediano (mm)   {info['median_edge_mm']:.3f}")
     print(f"  componenti             {info['components']}")
-    print(f"  buchi                  {info['holes']}")
+    print(f"  buchi                  {info.get('opened', info)['holes']}")
     print(f"  spigoli non-manifold   {info['non_manifold_edges']}")
     print(f"  vertici strozzati      {info['pinched_vertices']}")
     print(f"  fori passanti          {'non calcolabili' if through is None else through}")
@@ -59,8 +63,10 @@ def show_diagnosis(info: dict, cleaning: dict) -> None:
     if thickness["min_mm"] is not None:
         print(f"  spessore (mm)          mediano {thickness['median_mm']:.2f}, 1% più sottile sotto {thickness['p1_mm']:.2f}")
         print(f"  sotto {thickness['limit_mm']:.1f} mm           {thickness['thin_area_ratio']:.2%} della superficie")
-    for hole in info["largest_holes"][:3]:
-        print(f"  buco                   perimetro {hole['perimeter_mm']:.2f} mm in {point(hole['center_mm'])}")
+    if opened := info.get("opened"):
+        print(f"  buchi chiusi           {len(opened['filled'])}, frammenti aperti tolti {opened['scraps_removed']}")
+        for hole in opened["filled"][:MAX_SHOWN_FILLED]:
+            print(f"    perimetro {hole['perimeter_mm']:.2f} mm in {point(hole['center_mm'])}")
     show_holes(info)
     print("\nPulizia iniziale")
     print(f"  vertici saldati        {cleaning['vertices_before_weld']} -> {cleaning['vertices_after_weld']}")
@@ -101,10 +107,16 @@ def hole_warnings(info: dict) -> list[str]:
 def diagnosis_warnings(info: dict) -> list[str]:
     warnings = hole_warnings(info)
     if not info["closed"]:
-        warnings.append(
-            "l'originale è aperto: le parti aperte possono sparire o deformarsi nel voxel remesh. "
-            "La chiusura dei buchi arriva nelle fasi successive."
-        )
+        warnings.append("in qualche punto la superficie resta aperta: il voxel remesh può farla sparire o deformarla.")
+    if opened := info.get("opened"):
+        wide = [hole for hole in opened["filled"] if hole["area_mm2"] > MIN_WIDE_CAP * info["area_mm2"]]
+        if wide:
+            warnings.append(f"{len(wide)} buchi ampi sono chiusi con una superficie tesa, quasi piatta: controlla che la forma vada bene.")
+        for sheet in opened["sheets"][:MAX_SHOWN_SHEETS]:
+            warnings.append(
+                f"in {point(sheet['center_mm'])} c'è un pezzo di {sheet['size_mm']:.1f} mm quasi senza spessore. "
+                "È stato chiuso, ma in stampa può sparire: andrebbe ispessito nel programma di modellazione."
+            )
     if info["cavities"]:
         warnings.append(f"il modello ha {info['cavities']} cavità interne. Il voxel remesh, se serve, le riempie.")
     thickness = info["thickness"]

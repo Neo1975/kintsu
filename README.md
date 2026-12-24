@@ -2,8 +2,8 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M4, più la riparazione dei singoli difetti anticipata da M5.** Legge la mesh, la pulisce, ne fa la diagnosi, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza e scrive un STL in mm e un rapporto JSON. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
-Non chiude ancora i buchi delle mesh aperte e non sceglie da solo il lato del voxel.
+**Stato: fase M4, più la riparazione anticipata da M5.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza e scrive un STL in mm e un rapporto JSON. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
+Non sceglie ancora da solo il lato del voxel.
 
 ## Installazione su Windows 11
 
@@ -105,13 +105,15 @@ Tutto resta sul computer: la pagina è servita da un indirizzo locale e non usa 
 
 ## Riparazione
 
+- **Buchi della superficie**: ogni bordo aperto viene chiuso con la superficie più piccola possibile, quindi una base aperta diventa piatta. I tunnel che sbucano nella base restano aperti. La superficie già presente non si muove. Si fa subito, perché su una mesh aperta non si possono contare i fori passanti.
+- **Frammenti aperti**: triangoli isolati e pezzetti senza spessore, sotto l'1% del modello, vengono tolti. Un pezzo senza spessore più grande, per esempio un mantello fatto di un solo foglio, viene segnalato: in stampa può sparire.
 - **Incroci, facce ad area nulla e vertici strozzati**: si spostano pochi vertici attorno al difetto, al massimo di 0,1 mm. Si fa prima di misurare i fori, perché gli incroci ne falsano l'elenco.
 - **Fori passanti da chiudere**: il tunnel viene riempito e tappato alle due bocche. Se la bocca è troppo larga o troppo lontana, il tappo sta più all'interno e fuori resta una fossetta.
 - **Gusci tutti dentro il solido**: vengono tolti, senza cambiare la forma esterna.
 - Fuori da queste zone la superficie resta identica, fino alla decimazione.
 - Se una riparazione creerebbe un nuovo difetto, il punto resta com'era e viene segnalato: per questo da solo non fa partire il voxel remesh.
 
-Il voxel remesh parte da solo se la mesh è aperta, ha spigoli non-manifold o gusci senza un dentro e un fuori, oppure se resta incrociato più dello 0,01% delle facce.
+Il voxel remesh parte da solo se la superficie resta aperta anche dopo la chiusura dei buchi, ha spigoli non-manifold o gusci senza un dentro e un fuori, oppure se resta incrociato più dello 0,01% delle facce.
 
 ## Spianatura
 
@@ -156,7 +158,7 @@ Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indica
 
 | Voce | Significato |
 | --- | --- |
-| buchi | anelli di bordo. Zero vuol dire mesh chiusa |
+| buchi | anelli di bordo dell'originale. Zero vuol dire mesh chiusa. Le altre voci, volume e fori passanti compresi, sono misurate dopo averli chiusi |
 | spigoli non-manifold | spigoli con più di due facce |
 | vertici strozzati | due punte di superficie che si toccano in un solo vertice. Non rendono la mesh «da riparare» |
 | fori passanti | come il buco di una ciambella, contati uno per uno. Fino a 1 mm di diametro sono difetti, quelli più larghi possono essere voluti |
@@ -179,7 +181,8 @@ La mesh è «chiusa e sana» se non ha buchi, spigoli non-manifold, facce incroc
 
 ## Limiti noti
 
-- **Mesh aperte.** Passano sempre dal voxel remesh. Un buco piccolo (lato fino a circa 4 voxel, misurato su una sfera) si chiude da solo. Con uno più grande la superficie sparisce: il programma si ferma con un errore e non scrive nulla. Se la mesh ha più parti e ne sparisce solo una, lo segnala il numero di componenti.
+- **Buchi grandi.** Su una superficie curva il tappo resta quasi piatto, non ne continua la curvatura: il programma lo segnala. Se il bordo è molto frastagliato il tappo può incrociare la parete; in quel caso interviene il voxel remesh.
+- **Superfici che non si possono chiudere**, come quelle con spigoli non-manifold sul bordo. Passano dal voxel remesh, che può farle sparire: allora il programma si ferma con un errore e non scrive nulla. Se la mesh ha più parti e ne sparisce solo una, lo segnala il numero di componenti.
 - **Memoria.** Circa 4 GB per 7 milioni di triangoli in uscita.
 
 ## Problemi di installazione

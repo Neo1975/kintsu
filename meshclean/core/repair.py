@@ -30,8 +30,15 @@ MAX_CAP_TRIALS = 12
 MAX_CAP_SIDES = 600
 MIN_CAP_SHAPE = 1e-4
 CAP_SHAPE_WEIGHT = 0.02
+# Un triangolo che si ripiega sulla faccia accanto oltre questo angolo (150 gradi) costa molto di più.
+FOLD_COSINE = -0.87
+FOLD_WEIGHT = 1.0
+# Peso della forma quando il tappo chiude un bordo irregolare: più alto, lo farebbe ripiegare.
+RIM_SHAPE_WEIGHT = 2e-4
 # Oltre questo numero di facce difettose lo scioglimento locale non è adatto.
 MAX_UNTANGLED = 5_000
+# Attorno a facce enormi la zona da guardare sarebbe troppo grande, e spostare un vertice non basta.
+MAX_ZONE_FACES = 20_000
 # Anelli di facce attorno a un incrocio che si possono spostare, un tentativo per ogni valore.
 UNTANGLE_RINGS = (1, 2, 4)
 SMOOTH_STEPS = 24
@@ -137,6 +144,9 @@ def untangle(mesh: trimesh.Trimesh, crossed: np.ndarray, degenerate: np.ndarray,
             for rings in UNTANGLE_RINGS:
                 size = radius + 4 * (rings + 2) * reach[label == spot].max()
                 zone = touching(faces, np.linalg.norm(vertices - center, axis=1) <= size)
+                if len(zone) > MAX_ZONE_FACES:
+                    metrics["spots_failed"] += 1
+                    break
                 used, local = np.unique(faces[zone], return_inverse=True)
                 local, members = local.reshape(-1, 3), np.searchsorted(zone, group)
                 alone = np.isin(zone, np.setdiff1d(bad, group), invert=True)
@@ -163,12 +173,16 @@ def untangle(mesh: trimesh.Trimesh, crossed: np.ndarray, degenerate: np.ndarray,
 # --- fori --------------------------------------------------------------------------------
 
 
-def cap(points: np.ndarray, forbidden: np.ndarray) -> np.ndarray | None:
+def cap(points: np.ndarray, forbidden: np.ndarray, beside: np.ndarray | None = None) -> np.ndarray | None:
     """Triangoli di area quasi minima che chiudono un poligono nello spazio.
 
     forbidden segna le diagonali non ammesse, perché quello spigolo esiste già altrove.
+    beside serve per i bordi irregolari: normale unitaria della faccia già presente su ogni lato,
+    da i a i + 1, zero se non c'è. Con questa il tappo evita di ripiegarsi.
     """
     n = len(points)
+    shape_weight = CAP_SHAPE_WEIGHT if beside is None else RIM_SHAPE_WEIGHT
+    axis = np.cross(points, np.roll(points, -1, axis=0)).sum(axis=0)
     cost = np.full((n, n), np.inf)
     pick = np.zeros((n, n), dtype=np.int64)
     cost[np.arange(n - 1), np.arange(1, n)] = 0
@@ -178,10 +192,19 @@ def cap(points: np.ndarray, forbidden: np.ndarray) -> np.ndarray | None:
         middle = i[:, None] + np.arange(1, gap)
         side = points[middle] - points[i][:, None]
         base = (points[k] - points[i])[:, None]
-        area = np.linalg.norm(np.cross(side, base), axis=2)
+        cross = np.cross(side, base)
+        area = np.linalg.norm(cross, axis=2)
         squares = (side**2).sum(axis=2) + (base**2).sum(axis=2) + ((side - base) ** 2).sum(axis=2)
         # A parità di area contano i triangoli regolari; quelli ad area nulla sono esclusi.
-        value = np.where(area > MIN_CAP_SHAPE * squares, area + CAP_SHAPE_WEIGHT * squares, np.inf)
+        value = np.where(area > MIN_CAP_SHAPE * squares, area + shape_weight * squares, np.inf)
+        if beside is not None:
+            # Visti di fronte, i triangoli dovrebbero girare tutti nello stesso verso.
+            backward = cross @ axis <= 0
+            value[backward] += FOLD_WEIGHT * squares[backward]
+            # Solo il primo e l'ultimo triangolo di ogni riga hanno un lato sul bordo.
+            for place, near in ((0, i), (-1, k - 1)):
+                folded = (cross[:, place] * beside[near]).sum(axis=1) < FOLD_COSINE * area[:, place]
+                value[folded, place] += FOLD_WEIGHT * squares[folded, place]
         total = cost[i[:, None], middle] + cost[middle, k[:, None]] + value
         best = total.argmin(axis=1)
         value = total[i, best]

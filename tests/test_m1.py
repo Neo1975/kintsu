@@ -16,6 +16,7 @@ from meshclean.cli.main import main
 from meshclean.core import diagnose, io
 from meshclean.core.orient import make_consistent
 from meshclean.core.topology import build_edges
+from tests.shapes import moebius_strip
 from tests.test_m0 import split_vertices
 
 
@@ -143,17 +144,7 @@ class DiagnosisTest(unittest.TestCase):
         self.assertEqual(cleaning["flipped_faces"], len(mesh.faces))
 
     def test_moebius_strip(self):
-        steps = 40
-        angle = np.linspace(0, 2 * np.pi, steps, endpoint=False)
-        rows = [np.column_stack([(10 + w * np.cos(angle / 2)) * np.cos(angle), (10 + w * np.cos(angle / 2)) * np.sin(angle),
-                                 w * np.sin(angle / 2)]) for w in (-2, 2)]
-        i = np.arange(steps)
-        j = i + 1
-        # Dopo un giro i due bordi si scambiano.
-        low = np.where(j < steps, j, steps)
-        high = np.where(j < steps, j + steps, 0)
-        faces = np.concatenate([np.column_stack([i, low, high]), np.column_stack([i, high, i + steps])])
-        info, _, _ = examine(trimesh.Trimesh(np.concatenate(rows), faces, process=False))
+        info, _, _ = examine(moebius_strip())
         self.assertEqual((info["non_orientable_shells"], info["holes"], info["healthy"]), (1, 1, False))
 
     def test_duplicate_and_collapsed_faces(self):
@@ -256,10 +247,8 @@ class ReportTest(unittest.TestCase):
         report, _ = self.report(source, "--size", "30", "--voxel", "0.5")
         self.assertEqual(report["result"]["through_holes"], 1)
         self.assertTrue(Path(report["output"]).is_file())
-        sphere = icosphere(3, 1)
-        sphere.update_faces(sphere.triangles_center[:, 1] < 0.8)
         source = self.folder / "aperto.glb"
-        sphere.export(source)
+        moebius_strip().export(source)
         report, _ = self.report(source, "--size", "20", "--voxel", "0.5", code=1)
         self.assertEqual(report["diagnosis"]["holes"], 1)
         self.assertIn("sparire", report["error"])
