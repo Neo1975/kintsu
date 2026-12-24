@@ -93,6 +93,31 @@ class RepairTest(unittest.TestCase):
         self.assertGreater(len(wanted), 0)
         self.assertEqual(sorted(hole["diameter_mm"] for hole in left), sorted(wanted))
 
+    def test_interrupted_loop_is_measured_again(self):
+        # Un tunnel stretto sbuca nel punto più stretto di uno largo: chiuderlo ne rovina l'anello.
+        def distance(x, y, z):
+            solid = np.max([abs(x) - 5, abs(y) - 4, abs(z) - 3], axis=0)
+            wide = 0.8 * (1 + 0.35 * z * z - np.hypot(x, y))
+            side = np.where(x > 0, 0.35 - np.hypot(y, z), -1)
+            far = 0.4 - np.hypot(x + 3.5, y + 2)
+            return np.max([solid, wide, side, far], axis=0)
+
+        mesh = from_distance(distance, [-5, -4, -3], [5, 4, 3], 0.1)
+        before = diagnose.diagnose(mesh, 0.6, 1.0)
+        narrow, far, wide = before["through_hole_list"]
+        far["defect"] = False  # scelta dell'utente: va rispettata anche dopo la nuova misura
+        with mock.patch("meshclean.core.repair.reroute", return_value=None), \
+             mock.patch("meshclean.cli.job.diagnose.through_holes", side_effect=diagnose.through_holes) as measured:
+            result, left, closed = close_chosen(mesh, before, 1.0)
+        self.assertEqual(measured.call_count, 1)
+        self.assertEqual(["loop_index" in hole for hole in measured.call_args.args[3]], [True, False])
+        self.assertEqual(len(closed), 1)
+        self.assertAlmostEqual(closed[0]["diameter_mm"], narrow["diameter_mm"])
+        self.assertEqual([hole["defect"] for hole in left], [False, False])
+        self.assertAlmostEqual(left[0]["diameter_mm"], far["diameter_mm"])
+        self.assertAlmostEqual(left[1]["diameter_mm"], wide["diameter_mm"], delta=0.05)
+        self.assertEqual(diagnose.topology(result)["through_holes"], 2)
+
     def test_pinched_vertices_are_split(self):
         ball = icosphere(3, 5)
         n, tip = len(ball.vertices), np.argmax(ball.vertices[:, 0])

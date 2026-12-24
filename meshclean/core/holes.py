@@ -472,6 +472,7 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int, known:
     superficie attraversa sé stessa.
     Ogni foro porta con sé anche i punti dell'anello e le normali della superficie lì.
     Se si passano dei fori già noti, "known" dice a quale corrisponde ogni foro, o None.
+    Quelli con "loop_index" hanno un anello valido su questa mesh, che non si cerca di nuovo.
     """
     if expected == 0 or expected > MAX_HOLES:
         return {"located": 0, "reliable": True, "holes": [], "frame": None}
@@ -479,8 +480,14 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int, known:
     pool = {}
     for loop in surface.basis_loops():
         pool[surface.loop_class(loop)] = (surface.length(loop), loop)
+    settled = {}
+    for index, hole in enumerate(known):
+        if "loop_index" in hole and (name := surface.loop_class(hole["loop_index"])):
+            pool[name] = (surface.length(hole["loop_index"]), hole["loop_index"])
+            settled[name] = index
+    searched = {(name, pool[name][0], min(pool[name][0], reach)) for name in settled for reach in REACHES_MM}
     # I giri lunghi attorno al materiale non servono: qui basta una base qualunque.
-    basis = tighten(surface, pool, set(), rough=True)
+    basis = tighten(surface, pool, set(searched), rough=True)
     loops = [pool[name][1] for name in basis]
     outer = [outer_curve(surface, loop) @ TURN for loop in loops]
     rows = linking(surface, loops, outer)
@@ -493,8 +500,7 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int, known:
                 total ^= row
         return total == 0
 
-    searched = set()
-    chosen = tighten(surface, pool, searched, surrounds_void)
+    chosen = tighten(surface, pool, searched, surrounds_void, settled)
     combinations = null_combinations(rows)
     # Qualche foro compare solo come combinazione di anelli: si cerca attorno a quelli,
     # prima vicino e poi, per i fori più larghi, su tutta la superficie.
@@ -508,11 +514,11 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int, known:
                     break
                 for seed in spread(pool[name][1], seeds):
                     add_loops(surface, pool, seed, radius)
-        chosen = tighten(surface, pool, searched, surrounds_void)
-    known_as = recognize(surface, pool, surrounds_void, known)
+        chosen = tighten(surface, pool, searched, surrounds_void, settled)
+    known_as = {**recognize(surface, pool, surrounds_void, known), **settled}
     if known_as:
         chosen = tighten(surface, pool, searched, surrounds_void, known_as)
-    slide(surface, pool, chosen, loops)
+    slide(surface, pool, [name for name in chosen if name not in settled], loops)
     chosen = tighten(surface, pool, searched, surrounds_void, known_as)
     holes = []
     for name in chosen[:expected]:
@@ -532,7 +538,7 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int, known:
 
 
 def recognize(surface: Surface, pool: dict, accepts, known: list[dict]) -> dict[int, int]:
-    """Classi dei fori noti, dalla più sicura, con la loro posizione in known.
+    """Classi dei fori noti senza un anello valido, dalla più sicura, con la loro posizione in known.
 
     Il punto più stretto di un tunnel può essere stato misurato altrove lungo lo stesso tunnel.
     Perciò si cerca un anello dove stava quello noto e se ne prende la classe. In un tunnel
@@ -543,6 +549,8 @@ def recognize(surface: Surface, pool: dict, accepts, known: list[dict]) -> dict[
     pierced = np.unique(surface.component[[loop[0] for _, loop in pool.values()]])
     pairs = []
     for index, hole in enumerate(known):
+        if "loop_index" in hole:
+            continue
         center, size = np.asarray(hole["center_mm"], dtype=float), max(hole["diameter_mm"], 1e-6 * surface.size)
         near = np.array(surface.tree.query_ball_point(center, size), dtype=np.int64)
         near = near[np.argsort(np.linalg.norm(surface.vertices[near] - center, axis=1))]

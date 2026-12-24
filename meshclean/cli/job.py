@@ -140,7 +140,10 @@ def close_chosen(mesh, before: dict, limit_mm: float) -> tuple:
             holes[index]["failed"] = True
         if not lost:
             break
-        # Le facce nuove hanno spostato qualche anello: si misura di nuovo quello che resta.
+        # Si cercano di nuovo solo gli anelli interrotti o deviati dalle facce nuove.
+        for index in set(range(len(holes))) - set(closed):
+            if index in lost or not np.array_equal(holes[index]["loop"], mesh.vertices[holes[index]["loop_index"]]):
+                del holes[index]["loop_index"]
         info = diagnose.topology(mesh)
         known = [hole for index, hole in enumerate(holes) if index not in closed]
         holes = diagnose.through_holes(mesh, info, limit_mm, known)["through_hole_list"]
