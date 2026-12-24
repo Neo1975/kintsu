@@ -31,6 +31,7 @@ TOLERANCE_MM = {
 MAX_CROSSED_RATIO = 1e-4
 # Dopo una passata qualche foro può richiedere una nuova misura.
 MAX_REPAIR_PASSES = 3
+SAME_POINT_MM = 1e-3
 
 
 @dataclass
@@ -142,7 +143,9 @@ def close_chosen(mesh, before: dict, limit_mm: float) -> tuple:
             break
         # Si cercano di nuovo solo gli anelli interrotti o deviati dalle facce nuove.
         for index in set(range(len(holes))) - set(closed):
-            if index in lost or not np.array_equal(holes[index]["loop"], mesh.vertices[holes[index]["loop_index"]]):
+            old, now = holes[index]["loop"], mesh.vertices[holes[index]["loop_index"]]
+            # Le coordinate salvate per la pagina sono arrotondate: il confronto non può essere esatto.
+            if index in lost or len(old) != len(now) or not np.allclose(old, now, rtol=0, atol=SAME_POINT_MM):
                 del holes[index]["loop_index"]
         info = diagnose.topology(mesh)
         known = [hole for index, hole in enumerate(holes) if index not in closed]

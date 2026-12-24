@@ -104,6 +104,8 @@ class RepairTest(unittest.TestCase):
 
         mesh = from_distance(distance, [-5, -4, -3], [5, 4, 3], 0.1)
         before = diagnose.diagnose(mesh, 0.6, 1.0)
+        for hole in before["through_hole_list"]:
+            hole["loop"] = np.round(hole["loop"], 4)  # come quando si ripara dalla pagina
         narrow, far, wide = before["through_hole_list"]
         far["defect"] = False  # scelta dell'utente: va rispettata anche dopo la nuova misura
         with mock.patch("meshclean.core.repair.reroute", return_value=None), \
