@@ -70,6 +70,7 @@ class Settings:
     target: str = "print"  # oppure "sculpt"
     size_given: bool = True
     quads: int | None = None
+    even_quads: bool = False
 
     @property
     def sculpt(self) -> bool:
@@ -104,6 +105,7 @@ class Session:
                 "target": settings.target, "size_mm": settings.size, "process": settings.process, "hole_limit_mm": settings.hole_limit,
                 "diagnose_only": settings.diagnose_only,
                 "tolerance_mm": settings.tolerance_mm, "faces": settings.faces, "decimate": settings.decimate, "quads": settings.quads,
+                "even_quads": settings.even_quads,
                 "flatten": settings.flatten, "flatten_limit_mm": settings.flatten_limit, "min_thickness_mm": settings.thickness_mm,
             },
             "warnings": self.warnings,
@@ -371,7 +373,7 @@ def make_base(settings: Settings, session: Session, light, info: dict, reference
     """Base a quad dalla copia leggera. None se non riesce: restano gli altri file."""
     print("\nBase a quad...", flush=True)
     try:
-        base, metrics = session.timed("base a quad", quad.make_base, light, reference, settings.quads, show_base_trial)
+        base, metrics = session.timed("base a quad", quad.make_base, light, reference, settings.quads, show_base_trial, settings.even_quads)
     except quad.QuadError as exc:
         session.report["quads"] = {"error": str(exc)}
         session.warn(f"la base a quad non è stata fatta: {exc}. Puoi farla in Blender dalla copia leggera, come spiega il README.")

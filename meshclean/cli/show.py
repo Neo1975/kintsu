@@ -116,7 +116,8 @@ def show_base_trial(info: dict) -> None:
 
 def show_base(info: dict, model: dict) -> None:
     """model: i controlli sul modello da cui viene la base."""
-    print(f"  lato dei quad (mm)     {info['side_mm']:.2f}")
+    small, large = info["side_range_mm"]
+    print(f"  lato dei quad (mm)     in media {info['side_mm']:.2f}, quasi tutti tra {small:.2f} e {large:.2f}")
     print(f"  vertici regolari       {info['regular_vertices_ratio']:.1%}, cioè con 4 quad attorno")
     for name, key in (("componenti", "components"), ("fori passanti", "through_holes")):
         lost = info[key] != model[key]

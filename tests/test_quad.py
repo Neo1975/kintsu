@@ -15,7 +15,8 @@ from trimesh.util import concatenate
 
 from meshclean.cli import job
 from meshclean.cli.main import main
-from meshclean.core import diagnose, quad
+from meshclean.core import density, diagnose, quad
+from meshclean.core.density import Inflated
 from meshclean.core.deviation import Reference
 
 HAS_PACKAGE = quad.is_available()
@@ -115,6 +116,73 @@ class RepairTest(unittest.TestCase):
         settled = quad.settle(base, Reference(wall))
         np.testing.assert_allclose(settled.vertices[inside, 2], 0.2, atol=1e-6)
 
+    def test_crossings_are_untied(self):
+        # Un vertice spinto oltre la parete opposta: le sue facce la attraversano.
+        base, _ = self.repair(*grid())
+        surface = box((12, 12, 2))
+        surface.apply_translation((6, 6, 1))
+        reference = Reference(surface)
+        base.vertices[np.linalg.norm(base.vertices - [6, 6, 2], axis=1).argmin(), 2] = -1
+        self.assertGreater(len(quad.crossed_quads(base)), 0)
+        facing = quad.unit(quad.cross_products(reference.vertices, reference.faces))
+        base = quad.untie(base, reference, facing, quad.average_of_neighbours(base))
+        self.assertEqual(len(quad.crossed_quads(base)), 0)
+        self.assertAlmostEqual(base.triangles().volume, 12 * 12 * 2, delta=0.5)
+
+
+def dumbbell():
+    """Due sfere, di raggio 30 e 5, su pezzi separati, e una lastra sottile."""
+    small, plate = icosphere(4, 5), box((40, 40, 1)).subdivide_to_size(1.5)
+    small.apply_translation((50, 0, 0))
+    plate.apply_translation((0, 80, 0))
+    return concatenate([icosphere(5, 30), small, plate])
+
+
+class DensityTest(unittest.TestCase):
+    """La forma gonfiata: non serve Instant Meshes."""
+
+    def test_details_and_thin_walls_grow(self):
+        mesh = dumbbell()
+        inflated = Inflated(mesh, 2)
+        ball, small, plate = mesh.vertices[:, 0] < 31, mesh.vertices[:, 0] > 40, mesh.vertices[:, 1] > 50
+        ball &= ~plate
+        middle = plate & (abs(mesh.vertices[:, :2] - [0, 80]) < 15).all(axis=1)
+        self.assertGreater(inflated.scale[small].min(), 1.5 * inflated.scale[ball].max())
+        self.assertGreater(inflated.scale[middle].min(), 1.2 * inflated.scale[ball].max())
+        # Gli spigoli si allungano di quanto chiesto e l'area totale resta circa la stessa.
+        ends = mesh.edges_unique
+        ratio = np.linalg.norm(np.diff(inflated.mesh.vertices[ends], axis=1)[:, 0], axis=1) / mesh.edges_unique_length
+        np.testing.assert_allclose(np.percentile(ratio / inflated.scale[ends].mean(axis=1), [5, 95]), 1, atol=0.1)
+        self.assertAlmostEqual(inflated.mesh.area / mesh.area, 1, delta=0.05)
+
+    def test_a_missed_zone_grows(self):
+        ball = icosphere(5, 30)
+        flat = ball.vertices.copy()
+        flat[:, 2] = np.minimum(flat[:, 2], 24)
+        plain, guided = Inflated(ball, 2), Inflated(ball, 2, type(ball)(flat, ball.faces, process=False))
+        top, bottom = ball.vertices[:, 2] > 28, ball.vertices[:, 2] < 0
+        self.assertAlmostEqual(plain.scale[top].mean() / plain.scale[bottom].mean(), 1, delta=0.05)
+        self.assertGreater(guided.scale[top].min(), 1.5 * guided.scale[bottom].max())
+
+    def test_points_return_to_the_model(self):
+        """Dove due pareti si attraversano, ogni punto torna su quella dei suoi vicini."""
+        first, second = icosphere(4, 10), icosphere(4, 10)
+        second.apply_translation((50, 0, 0))
+        mesh = concatenate([first, second])
+        inflated, half = Inflated(mesh, 2), len(first.vertices)
+        places = first.vertices * inflated.scale[0]
+        inflated.mesh.vertices = np.vstack([places, places + [3, 0, 0]])
+        points, fans = quad.to_fans(np.asarray(inflated.mesh.vertices), mesh.faces.tolist())
+        points[: 2 * half] += np.random.default_rng(0).normal(scale=0.2, size=(2 * half, 3))
+        wrong = {}
+        for steps in (0, density.RESTORE_STEPS):
+            with mock.patch.object(density, "RESTORE_STEPS", steps):
+                found = inflated.restore(points, fans)
+            wrong[steps > 0] = (np.linalg.norm(found[: 2 * half] - mesh.vertices, axis=1) > 2).mean()
+        self.assertGreater(wrong[False], 0.01)
+        self.assertLess(wrong[True], 0.1 * wrong[False])
+        np.testing.assert_allclose(found[2 * half :], found[mesh.faces].mean(axis=1), atol=1e-9)
+
 
 class RetryTest(unittest.TestCase):
     def test_a_lost_part_is_tried_again(self):
@@ -139,7 +207,7 @@ class InstantMeshesTest(unittest.TestCase):
     def test_shapes(self):
         ring, can = torus(30, 10, major_sections=200, minor_sections=80), cylinder(10, 40, sections=120).subdivide_to_size(1.5)
         for mesh, holes in ((icosphere(5, 30), 0), (ring, 1), (can, 0)):
-            base, info = quad.quad_remesh(mesh, Reference(mesh), 4000)
+            base, info = quad.quad_remesh(mesh, Reference(mesh), 4000, even=True)
             self.assertEqual([info[key] for key in ("closed", "non_manifold_edges", "pinched_vertices", "components", "through_holes")], [True, 0, 0, 1, holes])
             self.assertAlmostEqual(len(base.quads), 4000, delta=800)
             self.assertGreater(info["regular_vertices_ratio"], 0.95)
@@ -153,12 +221,26 @@ class InstantMeshesTest(unittest.TestCase):
         # Su un cilindro inclinato i lati corrono lungo l'asse e attorno, non in diagonale.
         can, turn = cylinder(10, 60, sections=96).subdivide_to_size(1.5), rotation_matrix(0.7, [1, 2, 3])
         can.apply_transform(turn)
-        base, _ = quad.quad_remesh(can, Reference(can), 3000)
+        base, _ = quad.quad_remesh(can, Reference(can), 3000, even=True)
         corners = (base.vertices @ turn[:3, :3])[base.quads]
         middle, along = corners.mean(axis=1), quad.unit(corners[:, 1] + corners[:, 2] - corners[:, 0] - corners[:, 3])[:, 2]
         wall = (abs(middle[:, 2]) < 27) & (np.hypot(middle[:, 0], middle[:, 1]) > 9)
         angle = np.degrees(np.arccos(np.clip(abs(along[wall]), 0, 1)))
         self.assertGreater((np.minimum(angle, 90 - angle) < 15).mean(), 0.9)
+
+    def test_quads_are_denser_on_details(self):
+        mesh = dumbbell()
+        reference, found = Reference(mesh), {}
+        for even in (False, True):
+            base, info = quad.make_base(mesh, reference, 3000, even=even)
+            if not even:  # quelli uguali perdono la lastra, più sottile di loro
+                self.assertEqual([info[key] for key in ("closed", "non_manifold_edges", "pinched_vertices", "components", "self_intersecting_faces")], [True, 0, 0, 3, 0])
+            corners = base.vertices[base.quads]
+            sides, middle = np.linalg.norm(corners - np.roll(corners, -1, axis=1), axis=2).mean(axis=1), corners.mean(axis=1)
+            found[even] = np.median(sides[middle[:, 0] > 40]) / np.median(sides[(middle[:, 0] < 31) & (middle[:, 1] < 50)]), info["mean_mm"]
+        self.assertLess(found[False][0], 0.7)
+        self.assertAlmostEqual(found[True][0], 1, delta=0.2)
+        self.assertLess(found[False][1], found[True][1])
 
     def test_number_of_quads_follows_the_shape(self):
         ball, seen = icosphere(5, 50), []
@@ -221,9 +303,10 @@ class CommandTest(unittest.TestCase):
         self.assertTrue(Path(report["output"]).exists() and Path(report["light_copy"]).exists())
 
     def test_options_that_do_not_fit(self):
-        for options in (["--size", "50"], ["--target", "sculpt", "--no-decimate"]):
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                main(["prova.obj", "--quads", "5000", *options])
+        for wanted in (["--quads", "5000"], ["--even-quads"]):
+            for options in (["--size", "50"], ["--target", "sculpt", "--no-decimate"]):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    main(["prova.obj", *wanted, *options])
 
 
 if __name__ == "__main__":

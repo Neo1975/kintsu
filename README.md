@@ -75,6 +75,7 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--tolerance` | lo scostamento ammesso in mm, al posto di `--quality` |
 | `--faces` | numero di facce finale, al posto della tolleranza. Per la scultura è quello della copia leggera |
 | `--quads` | solo per la scultura: numero di facce della base a quad. Senza, da 10.000 a 50.000 secondo la forma |
+| `--even-quads` | solo per la scultura: quad tutti della stessa grandezza, invece che più fitti dove c'è dettaglio |
 | `--no-decimate` | non riduce le facce. Per la scultura salva solo il riferimento |
 | `--flatten` | `planes` spiana le zone piane, `all` toglie le ondulazioni anche da quelle curve. Senza, la superficie non viene spianata |
 | `--flatten-limit` | spostamento massimo della spianatura in mm. Predefinito 0,2 |
@@ -171,9 +172,9 @@ La mesh viene riparata come per la stampa, poi si salvano tre OBJ, sovrapposti e
 - `out\drago_quads.obj`: la base su cui scolpire, chiusa e fatta solo di quad regolari;
 - `out\drago_light.obj`: una copia da circa 150.000 triangoli. Serve solo se la base non va bene e vuoi rifarla con un altro programma.
 
-I lati dei quad seguono spigoli e curve del modello; la loro grandezza è la stessa ovunque, perché ogni zona si possa scolpire con lo stesso dettaglio.
+I lati dei quad seguono spigoli e curve del modello, e i quad sono più fitti dove serve: dettagli, curve strette, pareti sottili e punti in cui una prima base si scostava dal modello. Con `--even-quads` sono invece tutti della stessa grandezza: conviene se vuoi scolpire dettagli nuovi ovunque, anche dove ora la superficie è liscia.
 
-La base parte da 10.000 quad e sale a 25.000 o 50.000 finché il 99% del modello dista meno dell'1% della sua grandezza. Per decidere tu usa `--quads N`. Le parti larghe pochi quad possono schiacciarsi; quelle più sottili di un quad, come un filo o un foro stretto, possono sparire o spezzarsi. Il programma lo segnala, e con più quad se ne perdono meno. Con `--review` la pagina ha la vista «Base a quad», con i lati disegnati e il punto più lontano dal modello.
+La base parte da 10.000 quad e sale a 25.000 o 50.000 finché il 99% del modello dista meno dello 0,8% della sua grandezza. Per decidere tu usa `--quads N`. Le parti larghe pochi quad possono schiacciarsi; quelle più sottili di un quad, come un filo o un foro stretto, possono sparire o spezzarsi. Il programma lo segnala, e con più quad se ne perdono meno. Con `--review` la pagina ha la vista «Base a quad», con i lati disegnati e il punto più lontano dal modello.
 
 `--size` è facoltativa: senza, il lato maggiore diventa 100 mm e la tolleranza lo 0,1% della diagonale. I limiti in mm, come quello dei fori, valgono per quella grandezza. Con `--no-decimate` si salva solo il riferimento.
 

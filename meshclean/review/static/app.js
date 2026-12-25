@@ -333,9 +333,9 @@ function aboutThickness({ limit_mm, thin_area_ratio, zones }) {
     + "Punte e spigoli non sono segnati, perché lì lo spessore va sempre a zero. Il programma non ispessisce nulla da solo.";
 }
 
-function aboutBase({ quads, side_mm, regular_vertices_ratio, lost_ratio }) {
+function aboutBase({ quads, side_mm, side_range_mm: [small, large] = [side_mm, side_mm], regular_vertices_ratio, lost_ratio }) {
   const share = (ratio) => (ratio * 100).toFixed(1).replace(".", ",");
-  return `La base su cui scolpire: ${quads.toLocaleString("it")} quad con il lato di circa ${mm(side_mm)} mm, il ${share(regular_vertices_ratio)}% dei vertici è regolare. `
+  return `La base su cui scolpire: ${quads.toLocaleString("it")} quad con il lato tra ${mm(small)} e ${mm(large)} mm, il ${share(regular_vertices_ratio)}% dei vertici è regolare. `
     + `Il dettaglio non è qui: si riporta in Blender dal modello di riferimento. Le parti più sottili di un quad si perdono, in tutto il ${share(lost_ratio)}% della superficie.`;
 }
 
