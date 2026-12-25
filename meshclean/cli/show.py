@@ -110,8 +110,10 @@ def show_flattening(metrics: dict) -> None:
 
 
 def show_base_step(step: dict) -> None:
-    """Avanzamento della base a quad: prima i reticoli di partenza, poi quello scelto che si infittisce."""
-    if "bent_ratio" in step:
+    """Avanzamento della base a quad: i reticoli di partenza, quello scelto che si infittisce, il confronto dei fori."""
+    if step.get("healing"):
+        about = "confronto di pezzi e fori con il modello"
+    elif "bent_ratio" in step:
         about = f"normali fuori posto sul {step['bent_ratio']:.1%} del modello"
     else:
         holes = "non si possono contare" if step["through_holes"] is None else step["through_holes"]
@@ -134,6 +136,10 @@ def show_base(info: dict, model: dict) -> None:
         elif wanted is not None and found > wanted:
             note = f", nel modello {wanted}: dove due pareti sono vicine il reticolo può unirle o spezzarle"
         print(f"  {name:<22} {found}{note}")
+    if info.get("patches"):
+        print(f"  zone rifatte           {info['patches']}, dal modello: lì il reticolo aveva unito o spezzato delle pareti")
+    if info.get("wrong_zones"):
+        print(f"  zone da controllare    {info['wrong_zones']}: lì la base può avere un foro o un pezzo in più o in meno")
     show_closeness(info)
 
 

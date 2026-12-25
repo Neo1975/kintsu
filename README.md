@@ -177,7 +177,7 @@ I lati dei quad seguono spigoli e curve del modello. La rete parte da circa 25.0
 
 Per una base più leggera usa `--quads N`, che è il massimo da non superare: se non basta, si infittiscono prima le zone peggiori e il programma lo segnala. Con `--even-quads` i quad sono tutti della stessa grandezza: conviene se vuoi scolpire dettagli nuovi ovunque, anche dove ora la superficie è liscia, ma i rilievi piccoli si perdono.
 
-Tra le parti sottili e vicine, come gli anelli di una cotta di maglia, il reticolo può chiudere o unire qualche foro. Il programma prova fino a tre reticoli, tiene quello più simile al modello e scrive quanti fori e componenti ha rispetto a quello vero. Con `--review` la pagina ha la vista «Base a quad», con i lati disegnati e il punto più lontano dal modello.
+Dove le pareti sono sottili o vicine, come in uno steccato o negli anelli di una cotta di maglia, il reticolo può unirle o spezzarle: si perde un foro vero o ne nasce uno finto. Alla fine il programma confronta la base con il modello zona per zona e, dove la forma non torna, mette un ritaglio del modello e ne cuce i bordi. Lì i quad sono meno regolari. Il risultato dice quante zone ha rifatto e, se qualcuna non è riuscita, quante restano da controllare. I granelli staccati più piccoli dei quad si perdono. Con `--review` la pagina ha la vista «Base a quad», con i lati disegnati e il punto più lontano dal modello.
 
 `--size` è facoltativa: senza, il lato maggiore diventa 100 mm e la tolleranza lo 0,1% della diagonale. I limiti in mm, come quello dei fori, valgono per quella grandezza. Con `--no-decimate` si salva solo il riferimento.
 

@@ -4,6 +4,7 @@ Instant Meshes dà un reticolo regolare, ma con qualche triangolo o pentagono e 
 superficie è più fitta dei quad. Lo si chiede quattro volte più rado, si ricuciono gli strappi, poi
 ogni faccia si divide in quad attorno al suo centro e i punti tornano sulla superficie.
 Poi si confrontano le normali con quelle del modello: dove si scostano il reticolo si infittisce.
+Alla fine si rimettono i fori e i pezzi che il reticolo ha sbagliato (heal.py).
 """
 
 import importlib.util
@@ -22,7 +23,9 @@ from .errors import MeshcleanError
 from .export import write_obj
 from .fill import boundary_loops, unit
 from .fit import Target, follow, lay, sharpen
+from .heal import heal
 from .lattice import Grid
+from .patch import merge_squares
 from .quadmesh import QuadMesh, crossed_quads
 from .repair import cap, split_pinches
 from .topology import build_edges, compact, cross_products, label_graph
@@ -40,18 +43,20 @@ MAX_ANGLE = 25
 MAX_BENT_SHARE = 0.06
 MIN_BENT_POINTS = 3
 DIVISIONS = 2
+# Quota del limite di quad lasciata libera per i ritagli, che sono un po' più fitti delle facce che sostituiscono.
+PATCH_ROOM = 0.03
 # Giri in cui le facce annodate, che nessuno spostamento scioglie, si tolgono e si ricuciono.
 CUT_ROUNDS = 3
 # Con i quad tutti uguali si prova dalla base più leggera. Va bene la prima che lascia il 99% del modello entro
 # questa frazione del lato maggiore.
 EVEN_STEPS = (10_000, 25_000, 50_000)
 MAX_DEVIATION = 0.008
+# Con i quad tutti uguali il numero è circa quello chiesto: i ritagli possono superarlo fino a tanto.
+MAX_EVEN_GROWTH = 1.5
 # Angolo in gradi oltre il quale uno spigolo è vivo: i lati dei quad lo seguono.
 CREASE_ANGLE = 20
 # Un buco con al massimo questi lati diventa una faccia sola.
 MAX_FACE_SIDES = 6
-# Due triangoli di un tappo diventano un quad se nessun angolo si allontana troppo da quello retto (coseno).
-SQUARE_COSINE = 0.8
 # Un pezzo con pochi quad e più sottile di questa frazione di lato è una faccia rimasta staccata.
 # Uno lungo invece è una parte vera del modello, per esempio un ramo, anche se nel reticolo è quasi piatto.
 SCRAP_THICKNESS = 0.1
@@ -167,26 +172,6 @@ def drop_tangles(fans: np.ndarray, n_vertices: int) -> np.ndarray:
     bad[pairs] = edges.forward[first] == edges.forward[second]
     owners = fans[edges.order[np.repeat(bad, edges.counts)] % len(fans), 2]
     return fans[~np.isin(fans[:, 2], owners)]
-
-
-def merge_squares(points: np.ndarray, triangles: np.ndarray) -> list[list[int]]:
-    """Unisce a coppie i triangoli di un tappo, partendo dalle coppie più simili a un rettangolo."""
-    sides = {}
-    for index, triangle in enumerate(triangles.tolist()):
-        for corner in range(3):
-            a, b, opposite = (triangle[(corner + step) % 3] for step in range(3))
-            sides.setdefault(frozenset((a, b)), []).append((index, a, b, opposite))
-    pairs = []
-    for (first, a, b, near), (second, *_, far) in (side for side in sides.values() if len(side) == 2):
-        polygon = [a, far, b, near]
-        along = unit(np.roll(points[polygon], -1, axis=0) - points[polygon])
-        pairs.append((np.abs((along * np.roll(along, -1, axis=0)).sum(axis=1)).max(), first, second, polygon))
-    used, result = set(), []
-    for cosine, first, second, polygon in sorted(pairs):
-        if cosine < SQUARE_COSINE and not used & {first, second}:
-            used |= {first, second}
-            result.append(polygon)
-    return result + [triangle for index, triangle in enumerate(triangles.tolist()) if index not in used]
 
 
 def close_tears(vertices: np.ndarray, fans: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
@@ -310,7 +295,7 @@ def divide(grid: Grid, base: QuadMesh, bent: np.ndarray, limit: int) -> tuple[Gr
         whole = grid.keep_whole(whole | (knotted & changed))
 
 
-def refine(grid: Grid, base: QuadMesh, target: Target, limit: int, show) -> tuple[QuadMesh, bool]:
+def refine(grid: Grid, base: QuadMesh, target: Target, limit: int, show) -> tuple[Grid, QuadMesh, bool]:
     """Adatta la base al modello e la infittisce dove le normali si scostano, senza superare limit quad.
 
     Restituisce anche se il limite ha lasciato intere delle facce da dividere.
@@ -331,7 +316,7 @@ def refine(grid: Grid, base: QuadMesh, target: Target, limit: int, show) -> tupl
         limited |= short
         if grid is before:
             break
-    return base, limited
+    return grid, base, limited
 
 
 def quad_remesh(mesh: trimesh.Trimesh, target: Target, quads: int | None = None, even: bool = False, show=lambda stage: None) -> tuple[QuadMesh, dict]:
@@ -343,12 +328,18 @@ def quad_remesh(mesh: trimesh.Trimesh, target: Target, quads: int | None = None,
         raise QuadError("manca il pacchetto pyinstantmeshes")
     if even:
         vertices, fans, tries = make_grid(mesh, max(1, quads // 4))
-        _, base, tears = lay_grid(vertices, fans, target, float(np.sqrt(mesh.area / quads)))
+        grid, base, tears = lay_grid(vertices, fans, target, float(np.sqrt(mesh.area / quads)))
         base, info = sharpen(follow(base, target), target), {"tries": tries, "tears_closed": tears}
+        limit = int(quads * MAX_EVEN_GROWTH)
     else:
         limit = quads or MAX_QUADS
         grid, base, info = make_start(mesh, target, min(START_QUADS, limit // 2), limit // 2, show)
-        base, info["limited"] = refine(grid, base, target, limit, show)
+        grid, base, info["limited"] = refine(grid, base, target, int(limit * (1 - PATCH_ROOM)), show)
+    show({"quads": len(base.quads), "healing": True})
+    base, healing = heal(grid, base, *as_arrays(mesh), target, limit)
+    if healing["patches"]:
+        base = sharpen(follow(base, target), target)
+    info.update(healing)
     return base, {**info, **check(base, target)}
 
 
