@@ -2,7 +2,7 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M6, senza la decimazione planare.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza, segnala le zone troppo sottili e scrive un STL o un 3MF in mm e un rapporto JSON. Per la scultura prepara invece il modello pulito a piena risoluzione e una base a quad, in OBJ. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
+**Stato: fase M6.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza, segnala le zone troppo sottili e scrive un STL o un 3MF in mm e un rapporto JSON. Per la scultura prepara invece il modello pulito a piena risoluzione e una base a quad, in OBJ. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
 Non sceglie ancora da solo il lato del voxel.
 
 ## Installazione su Windows 11
