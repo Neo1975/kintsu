@@ -7,6 +7,7 @@ from pathlib import Path
 
 from meshclean.core import io
 from meshclean.core.errors import MeshcleanError
+from meshclean.core.quad import MAX_QUADS
 from meshclean.review.server import open_review
 
 from .job import DEFAULT_FLATTEN_MM, DEFAULT_VOXEL_MM, MIN_THICKNESS_MM, SCULPT_FACES, SCULPT_SIZE_MM, TOLERANCE_MM, Settings, process, rebuild
@@ -41,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--diagnose", action="store_true", help="solo diagnosi e rapporto, senza riparazione né altri file")
     parser.add_argument("--review", action="store_true", help="alla fine apre nel browser la pagina per rivedere i fori")
     parser.add_argument("--format", choices=["stl", "3mf"], help="formato del file da stampare (predefinito: stl)")
-    parser.add_argument("--quads", type=face_count, metavar="N", help="facce della base a quad per la scultura (predefinito: da 10.000 a 50.000, secondo la forma)")
+    parser.add_argument("--quads", type=face_count, metavar="N", help=f"numero massimo di facce della base a quad per la scultura (predefinito: {MAX_QUADS})")
     parser.add_argument("--even-quads", action="store_true", help="quad tutti della stessa grandezza, invece che più fitti dove c'è dettaglio")
     parser.add_argument("--up", choices=["y", "z"], help="asse verso l'alto nel file (predefinito: y per GLB e OBJ, z per STL e PLY)")
     parser.add_argument("--hole-limit", type=positive_mm, default=HOLE_LIMIT_MM, metavar="MM", help=f"i fori passanti fino a questo diametro sono difetti (predefinito {HOLE_LIMIT_MM:g})")

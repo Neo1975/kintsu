@@ -166,7 +166,7 @@ def save_base(folder: Path, base, metrics: dict) -> dict:
     surface = base.triangles()
     view = save_geometry(folder, "quads", np.asarray(surface.vertices), np.asarray(surface.faces))
     spots = [{"label": f"Punto del modello più lontano dalla base, {comma(metrics['max_mm'], 2)} mm", "center_mm": metrics["max_at_mm"], "radius_mm": 3 * metrics["side_mm"]}]
-    keys = ("quads", "side_mm", "side_range_mm", "regular_vertices_ratio", "lost_ratio")
+    keys = ("quads", "side_mm", "side_range_mm", "regular_vertices_ratio", "bent_ratio")
     return {**view, "title": "Base a quad", "holes": [], "closed": [], "spots": spots, "base": {key: metrics[key] for key in keys}}
 
 

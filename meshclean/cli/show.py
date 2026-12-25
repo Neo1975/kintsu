@@ -109,14 +109,20 @@ def show_flattening(metrics: dict) -> None:
             print(f"    {plane['area_mm2'] / 100:6.1f} cm2 in {point(plane['center_mm'])}: circa {plane['needed_mm']:.2f} mm")
 
 
-def show_base_trial(info: dict) -> None:
-    again = f", al tentativo {info['tries']}" if info["tries"] > 1 else ""
-    print(f"  {info['quads']:>9} quad   99% del modello entro {info['p99_mm']:.3f} mm, massimo {info['max_mm']:.2f}{again}", flush=True)
+def show_base_step(step: dict) -> None:
+    """Avanzamento della base a quad: prima i reticoli di partenza, poi quello scelto che si infittisce."""
+    if "bent_ratio" in step:
+        about = f"normali fuori posto sul {step['bent_ratio']:.1%} del modello"
+    else:
+        holes = "non si possono contare" if step["through_holes"] is None else step["through_holes"]
+        about = f"reticolo di partenza: componenti {step['components']}, fori passanti {holes}"
+    print(f"  {step['quads']:>9} quad   {about}", flush=True)
 
 
 def show_base(info: dict, model: dict) -> None:
     """model: i controlli sul modello da cui viene la base."""
     small, large = info["side_range_mm"]
+    print(f"  quad                   {info['quads']}" + (", il massimo ammesso: con --quads e un numero più alto si seguono altri dettagli" if info.get("limited") else ""))
     print(f"  lato dei quad (mm)     in media {info['side_mm']:.2f}, quasi tutti tra {small:.2f} e {large:.2f}")
     print(f"  vertici regolari       {info['regular_vertices_ratio']:.1%}, cioè con 4 quad attorno")
     for name, key in (("componenti", "components"), ("fori passanti", "through_holes")):
@@ -124,10 +130,17 @@ def show_base(info: dict, model: dict) -> None:
         if found is None:  # si contano solo su una superficie chiusa
             found = "non si possono contare"
         elif wanted is not None and found < wanted:
-            note = f", nel modello {wanted}: i dettagli più piccoli di un quad si perdono"
+            note = f", nel modello {wanted}: i più piccoli di un quad si perdono"
         elif wanted is not None and found > wanted:
             note = f", nel modello {wanted}: dove due pareti sono vicine il reticolo può unirle o spezzarle"
         print(f"  {name:<22} {found}{note}")
+    show_closeness(info)
+
+
+def show_closeness(info: dict) -> None:
+    """Quanto una superficie a quad segue il modello."""
+    print(f"  normali fuori posto    sul {info['bent_ratio']:.1%} del modello: lì spigoli e rilievi sono smussati")
+    print(f"  distanza (mm)          media {info['mean_mm']:.3f}, 99% entro {info['p99_mm']:.3f}, massimo {info['max_mm']:.2f}")
     print(f"  facce incrociate       {info['self_intersecting_faces']}" + (", dove la parete è più sottile di un quad" if info["self_intersecting_faces"] else ""))
 
 
@@ -136,9 +149,10 @@ def base_warnings(info: dict) -> list[str]:
     if not info["closed"] or info["non_manifold_edges"] or info["pinched_vertices"]:
         warnings.append("la base a quad ha ancora difetti: in Blender «Multiresolution» può dare errori in quei punti.")
     if info["lost_ratio"] > MAX_LOST_RATIO:
+        more = " Con --quads e un numero più alto se ne perdono meno." if info.get("limited") else ""
         warnings.append(
             f"la base a quad non raggiunge il {info['lost_ratio']:.1%} del modello, per esempio in {point(info['max_at_mm'])}: "
-            "sono parti più sottili dei quad. Con --quads e un numero più alto se ne perdono meno."
+            f"sono parti più sottili dei quad.{more}"
         )
     return warnings
 

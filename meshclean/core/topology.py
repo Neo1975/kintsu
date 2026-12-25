@@ -42,6 +42,12 @@ def build_edges(faces: np.ndarray, n_vertices: int) -> Edges:
     )
 
 
+def sums(index: np.ndarray, values: np.ndarray, size: int) -> np.ndarray:
+    """Somma le righe di values che hanno lo stesso indice."""
+    values = np.asarray(values, dtype=np.float64)
+    return np.column_stack([np.bincount(index, weights=column, minlength=size) for column in values.reshape(len(index), -1).T])
+
+
 def label_graph(pairs: np.ndarray, n: int) -> tuple[int, np.ndarray]:
     """Componenti connesse di un grafo di n nodi, dati gli archi."""
     graph = coo_matrix((np.ones(len(pairs), dtype=np.int32), (pairs[:, 0], pairs[:, 1])), shape=(n, n))

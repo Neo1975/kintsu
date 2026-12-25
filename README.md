@@ -74,8 +74,8 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--quality` | `draft`, `standard` (predefinito) o `detailed`: quanto può scostarsi la superficie quando si riducono le facce |
 | `--tolerance` | lo scostamento ammesso in mm, al posto di `--quality` |
 | `--faces` | numero di facce finale, al posto della tolleranza. Per la scultura è quello della copia leggera |
-| `--quads` | solo per la scultura: numero di facce della base a quad. Senza, da 10.000 a 50.000 secondo la forma |
-| `--even-quads` | solo per la scultura: quad tutti della stessa grandezza, invece che più fitti dove c'è dettaglio |
+| `--quads` | solo per la scultura: numero massimo di facce della base a quad. Senza, 200.000 |
+| `--even-quads` | solo per la scultura: quad tutti della stessa grandezza, invece che più fitti dove c'è dettaglio. Con `--quads` ne dà circa quel numero, senza da 10.000 a 50.000 |
 | `--no-decimate` | non riduce le facce. Per la scultura salva solo il riferimento |
 | `--flatten` | `planes` spiana le zone piane, `all` toglie le ondulazioni anche da quelle curve. Senza, la superficie non viene spianata |
 | `--flatten-limit` | spostamento massimo della spianatura in mm. Predefinito 0,2 |
@@ -166,24 +166,26 @@ Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indica
 python -m meshclean "C:\percorso\drago.glb" --target sculpt
 ```
 
-La mesh viene riparata come per la stampa, poi si salvano tre OBJ, sovrapposti e in mm:
+La mesh viene riparata come per la stampa, poi si salvano quattro OBJ, sovrapposti e in mm:
 
-- `out\drago_reference.obj`: il modello pulito a piena risoluzione, con tutto il dettaglio;
-- `out\drago_quads.obj`: la base su cui scolpire, chiusa e fatta solo di quad regolari;
+- `out\drago_detailed.obj`: **il file da scolpire**. È la base con ogni quad diviso in quattro e il dettaglio del modello già riportato sopra;
+- `out\drago_quads.obj`: la sola base, chiusa e fatta solo di quad. Serve se vuoi la mesh più leggera;
+- `out\drago_reference.obj`: il modello pulito a piena risoluzione, per confronto;
 - `out\drago_light.obj`: una copia da circa 150.000 triangoli. Serve solo se la base non va bene e vuoi rifarla con un altro programma.
 
-I lati dei quad seguono spigoli e curve del modello, e i quad sono più fitti dove serve: dettagli, curve strette, pareti sottili e punti in cui una prima base si scostava dal modello. Con `--even-quads` sono invece tutti della stessa grandezza: conviene se vuoi scolpire dettagli nuovi ovunque, anche dove ora la superficie è liscia.
+I lati dei quad seguono spigoli e curve del modello. La rete parte da circa 25.000 quad, più piccoli dove le pareti sono sottili. Poi si confrontano le normali della base con quelle del modello: dove si scostano di oltre 25 gradi i quad si dividono, al massimo due volte, e i vertici si agganciano agli spigoli. Così un rilievo basso come una cornice o una manopola non si perde, e le zone lisce restano rade. Il numero finale dipende dal dettaglio: da 50.000 a 180.000 quad nei sette modelli provati.
 
-La base parte da 10.000 quad e sale a 25.000 o 50.000 finché il 99% del modello dista meno dello 0,8% della sua grandezza. Per decidere tu usa `--quads N`. Le parti larghe pochi quad possono schiacciarsi; quelle più sottili di un quad, come un filo o un foro stretto, possono sparire o spezzarsi. Il programma lo segnala, e con più quad se ne perdono meno. Con `--review` la pagina ha la vista «Base a quad», con i lati disegnati e il punto più lontano dal modello.
+Per una base più leggera usa `--quads N`, che è il massimo da non superare: se non basta, si infittiscono prima le zone peggiori e il programma lo segnala. Con `--even-quads` i quad sono tutti della stessa grandezza: conviene se vuoi scolpire dettagli nuovi ovunque, anche dove ora la superficie è liscia, ma i rilievi piccoli si perdono.
+
+Tra le parti sottili e vicine, come gli anelli di una cotta di maglia, il reticolo può chiudere o unire qualche foro. Il programma prova fino a tre reticoli, tiene quello più simile al modello e scrive quanti fori e componenti ha rispetto a quello vero. Con `--review` la pagina ha la vista «Base a quad», con i lati disegnati e il punto più lontano dal modello.
 
 `--size` è facoltativa: senza, il lato maggiore diventa 100 mm e la tolleranza lo 0,1% della diagonale. I limiti in mm, come quello dei fori, valgono per quella grandezza. Con `--no-decimate` si salva solo il riferimento.
 
 In Blender (provato con la 5.3, da script):
 
-1. Importa `drago_quads.obj` e `drago_reference.obj` con le opzioni predefinite: risultano dritti e sovrapposti.
-2. Alla base aggiungi il modificatore «Multiresolution» e premi due volte «Simple», che resta più vicino al modello di «Subdivide». Con 25.000 quad si arriva a 400.000 facce.
-3. Aggiungi «Shrinkwrap» con il riferimento come bersaglio, metodo «Target Normal Project», e applicalo. Blender avvisa che non è il primo modificatore: va bene così, il dettaglio passa sui livelli di «Multiresolution».
-4. Nascondi il riferimento e scolpisci.
+1. Importa `drago_detailed.obj` con le opzioni predefinite: risulta dritto.
+2. Aggiungi il modificatore «Multiresolution» e premi una volta «Unsubdivide». Blender ritrova la base a quad e mette il dettaglio nel livello sopra. Non serve «Shrinkwrap».
+3. Se vuoi scolpire dettagli più fini, premi «Subdivide» per aggiungere livelli.
 
 Se la base non viene bene, seleziona la copia leggera e in «Object Data», «Remesh», «Quad» lancia «QuadriFlow Remesh» con 10-50 mila facce: è più lento e a volte lascia piccoli buchi, ma può riuscire dove l'altro sbaglia. Su Mac Intel è l'unica strada, perché `pyinstantmeshes` non ha una versione pronta.
 

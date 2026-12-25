@@ -1,8 +1,8 @@
-"""Quad più fitti dove servono.
+"""Reticolo più fitto dove il modello è sottile.
 
-Instant Meshes fa solo quad tutti uguali. Perciò si gonfia il modello nelle zone ricche di dettaglio, si fa
-il reticolo su quella forma e se ne riportano i vertici sul modello vero: lì i quad tornano più piccoli,
-e la grandezza cambia senza salti.
+Instant Meshes fa solo quad tutti uguali, e con quad più larghi di una parete la parete si perde. Perciò si
+gonfia il modello nelle zone sottili, si fa il reticolo su quella forma e se ne riportano i vertici sul
+modello vero: lì i quad tornano più piccoli, e la grandezza cambia senza salti.
 """
 
 import igl
@@ -12,21 +12,12 @@ import trimesh
 from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 
-from .deviation import build_tree, distances
+from .deviation import build_tree
 from .diagnose import as_arrays
 from .fill import unit
-from .topology import cross_products, label_graph
+from .topology import cross_products, label_graph, sums
 
-# Quanto può variare il lato dei quad per effetto della curvatura: il più grande è questo numero di volte il più piccolo.
-CURVATURE_SPAN = 9
-# Quad che devono stare nello spessore di una parete, e massimo infittimento per questo motivo. Con quad
-# più larghi della parete le due facce si toccano e il pezzo si perde.
-WALL_QUADS = 3
-MAX_WALL_GAIN = 3
-# Dove la base precedente si scostava dal modello di un suo lato, i quad diventano più piccoli di 1 + questo numero.
-MISSED_GAIN = 1
-MAX_MISSED_SIDES = 1
-# La grandezza cambia gradualmente, su questa distanza in lati dei quad. Da tarare, come i numeri sopra.
+# La grandezza cambia gradualmente, su questa distanza in lati dei quad. Da tarare.
 BLEND_SIDES = 2
 # Passi per trovare la forma gonfiata, e distanza tra i pezzi separati, in lati: così non si toccano.
 INFLATE_STEPS = 6
@@ -42,17 +33,13 @@ WRONG_SIDE_COST = 2.0
 MAX_STRETCH_COST = 4.0
 
 
-def sums(index: np.ndarray, values: np.ndarray, size: int) -> np.ndarray:
-    """Somma le righe di values che hanno lo stesso indice."""
-    values = np.asarray(values, dtype=np.float64)
-    return np.column_stack([np.bincount(index, weights=column, minlength=size) for column in values.reshape(len(index), -1).T])
-
-
 class Inflated:
     """Il modello gonfiato: mesh è la nuova forma, restore riporta i punti su quella vera."""
 
-    def __init__(self, mesh: trimesh.Trimesh, side_mm: float, guide: trimesh.Trimesh | None = None):
-        """side_mm: lato medio dei quad. guide: base precedente, per infittire dove si scostava."""
+    def __init__(self, mesh: trimesh.Trimesh, side_mm: float, wall_quads: int):
+        """side_mm: lato dei quad dove il modello è spesso. wall_quads: quanti devono stare nello spessore di una
+        parete; è anche l'ingrandimento massimo.
+        """
         self.vertices, self.faces = as_arrays(mesh)
         self.cross = cross_products(self.vertices, self.faces)
         area = np.linalg.norm(self.cross, axis=1) / 2
@@ -63,31 +50,17 @@ class Inflated:
         links = (links + links.T).tocoo()
         self.near, self.far, self.weight = links.row, links.col, links.data
         self.laplacian = sparse.diags(np.bincount(self.near, weights=self.weight)) - links
-        self.scale = self.measure(side_mm, guide)
+        self.scale = self.measure(side_mm, wall_quads)
+        self.growth = float(np.average(self.scale**2, weights=self.area))  # di quanto aumentano i quad
         self.mesh = trimesh.Trimesh(self.spread_pieces(self.inflate(), PIECE_GAP_SIDES * side_mm), self.faces, process=False)
 
-    def measure(self, side_mm: float, guide: trimesh.Trimesh | None) -> np.ndarray:
-        """Ingrandimento di ogni vertice: maggiore dove la superficie è curva, sottile o mal seguita da guide."""
-        smooth = splu((sparse.diags(self.area) + (BLEND_SIDES * side_mm) ** 2 * self.laplacian).tocsc())
-        normals = unit(sums(self.faces.ravel(), np.repeat(self.cross, 3, axis=0), len(self.vertices)))
-        bend = np.bincount(self.near, weights=self.weight * ((normals[self.near] - normals[self.far]) ** 2).sum(axis=1)) / 2
-        # A parità di errore, il lato di un quad è inverso alla radice della curvatura. bend dà il suo quadrato.
-        gain = np.log(np.maximum(np.sqrt(np.maximum(smooth.solve(bend), 0)) * side_mm, 1e-6)) / 2
-        gain -= np.average(gain, weights=self.area)
-        limit = np.log(CURVATURE_SPAN) / 2
-        walls = np.minimum(WALL_QUADS * side_mm / self.walls(side_mm), MAX_WALL_GAIN)
+    def measure(self, side_mm: float, wall_quads: int) -> np.ndarray:
+        """Ingrandimento di ogni vertice: 1 dove il modello è spesso, di più dove è sottile."""
+        gain = np.log(np.clip(wall_quads * side_mm / self.walls(side_mm), 1, wall_quads))
         corner_area = np.repeat(np.linalg.norm(self.cross, axis=1), 3)
-        walls = np.bincount(self.faces.ravel(), weights=np.repeat(walls, 3) * corner_area) / np.bincount(self.faces.ravel(), weights=corner_area)
-        gain = np.maximum(np.clip(gain, -limit, limit), np.log(np.maximum(walls, 1e-6)))
-        if guide is not None:
-            surface = as_arrays(guide)
-            # In lati dei suoi quad, che possono essere più grandi: due triangoli per quad.
-            guide_side = np.sqrt(2 * guide.area / len(guide.faces))
-            missed = distances(self.vertices, *surface, build_tree(*surface)) / guide_side
-            gain += np.log1p(MISSED_GAIN * np.minimum(missed, MAX_MISSED_SIDES))
-        scale = np.exp(smooth.solve(self.area * gain))
-        # L'area totale non cambia, e con lei il numero di quad.
-        return scale / np.sqrt(np.average(scale**2, weights=self.area))
+        gain = np.bincount(self.faces.ravel(), weights=np.repeat(gain, 3) * corner_area) / np.bincount(self.faces.ravel(), weights=corner_area)
+        smooth = splu((sparse.diags(self.area) + (BLEND_SIDES * side_mm) ** 2 * self.laplacian).tocsc())
+        return np.exp(smooth.solve(self.area * gain))
 
     def walls(self, side_mm: float) -> np.ndarray:
         """Spessore del materiale sotto ogni faccia. Infinito se di fronte non c'è una parete."""

@@ -12,15 +12,16 @@ SAMPLES = 200_000
 OUTSIDE_OFFSET = 1e-5
 
 
-def sample(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def sample(vertices: np.ndarray, faces: np.ndarray, count: int | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Punti distribuiti sull'area e indice della loro faccia. A parità di mesh sono sempre gli stessi."""
+    count = count or SAMPLES
     weights = np.linalg.norm(cross_products(vertices, faces), axis=1)
     random = np.random.default_rng(0)
     cumulative = np.cumsum(weights)
     # Un punto per ogni fetta uguale di area: copre meglio di punti del tutto casuali.
-    slices = (np.arange(SAMPLES) + random.random(SAMPLES)) / SAMPLES
+    slices = (np.arange(count) + random.random(count)) / count
     picked = np.minimum(np.searchsorted(cumulative, slices * cumulative[-1], side="right"), len(faces) - 1)
-    u, v = random.random((2, SAMPLES))
+    u, v = random.random((2, count))
     outside = u + v > 1
     u[outside], v[outside] = 1 - u[outside], 1 - v[outside]
     a, b, c = (vertices[faces[picked, i]] for i in range(3))

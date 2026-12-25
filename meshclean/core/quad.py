@@ -3,31 +3,48 @@
 Instant Meshes dà un reticolo regolare, ma con qualche triangolo o pentagono e con strappi dove la
 superficie è più fitta dei quad. Lo si chiede quattro volte più rado, si ricuciono gli strappi, poi
 ogni faccia si divide in quad attorno al suo centro e i punti tornano sulla superficie.
-I quad sono più fitti dove c'è dettaglio: vedi density.py.
+Poi si confrontano le normali con quelle del modello: dove si scostano il reticolo si infittisce.
 """
 
 import importlib.util
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import trimesh
 
-from .density import Inflated, sums
-from .deviation import Reference, build_tree, distances
-from .diagnose import as_arrays, self_intersections, topology
+from .density import Inflated
+from .deviation import build_tree
+from .diagnose import as_arrays, topology
 from .errors import MeshcleanError
 from .export import write_obj
 from .fill import boundary_loops, unit
+from .fit import Target, follow, lay, sharpen
+from .lattice import Grid
+from .quadmesh import QuadMesh, crossed_quads
 from .repair import cap, split_pinches
 from .topology import build_edges, compact, cross_products, label_graph
 
-# Facce della base: si prova dalla più leggera, tra le 10 e le 50 mila delle specifiche. Va bene la prima che
-# lascia il 99% del modello entro questa frazione del lato maggiore. Da tarare.
-QUAD_STEPS = (10_000, 25_000, 50_000)
+# Quad di partenza dove il modello è spesso, e numero che la base non supera mai se non si sceglie altro. Da tarare,
+# come i numeri che seguono.
+START_QUADS = 25_000
+MAX_QUADS = 200_000
+# Quad che devono stare nello spessore di una parete. Il reticolo può saldare o strappare le parti sottili un po'
+# a caso: si prova in quest'ordine e si tiene quello con i fori e i pezzi del modello.
+WALL_QUADS = (4, 3, 5)
+# Una faccia del reticolo si divide se su più di questa quota di superficie le normali del modello si scostano
+# oltre questo angolo in gradi. Al massimo tante volte quante DIVISIONS.
+MAX_ANGLE = 25
+MAX_BENT_SHARE = 0.06
+MIN_BENT_POINTS = 3
+DIVISIONS = 2
+# Giri in cui le facce annodate, che nessuno spostamento scioglie, si tolgono e si ricuciono.
+CUT_ROUNDS = 3
+# Con i quad tutti uguali si prova dalla base più leggera. Va bene la prima che lascia il 99% del modello entro
+# questa frazione del lato maggiore.
+EVEN_STEPS = (10_000, 25_000, 50_000)
 MAX_DEVIATION = 0.008
 # Angolo in gradi oltre il quale uno spigolo è vivo: i lati dei quad lo seguono.
 CREASE_ANGLE = 20
@@ -35,14 +52,6 @@ CREASE_ANGLE = 20
 MAX_FACE_SIDES = 6
 # Due triangoli di un tappo diventano un quad se nessun angolo si allontana troppo da quello retto (coseno).
 SQUARE_COSINE = 0.8
-# Passi in cui i vertici si distribuiscono meglio e tornano sulla superficie, e frazione di ogni passo.
-RELAX_STEPS = 8
-RELAX_FACTOR = 0.5
-# Giri per sciogliere gli incroci rimasti, e passi in ogni giro. I primi muovono solo le facce incrociate,
-# poi anche quelle attorno. Un vertice torna sulla superficie solo se guarda dalla sua parte (coseno).
-UNTIE_ROUNDS = 12
-UNTIE_STEPS = 4
-UNTIE_COSINE = 0.3
 # Un pezzo con pochi quad e più sottile di questa frazione di lato è una faccia rimasta staccata.
 # Uno lungo invece è una parte vera del modello, per esempio un ramo, anche se nel reticolo è quasi piatto.
 SCRAP_THICKNESS = 0.1
@@ -74,20 +83,6 @@ except RuntimeError:
 
 class QuadError(MeshcleanError):
     """La base a quad non si può fare. Gli altri file restano validi."""
-
-
-@dataclass
-class QuadMesh:
-    vertices: np.ndarray
-    quads: np.ndarray
-
-    def triangles(self) -> trimesh.Trimesh:
-        """La stessa superficie a triangoli: i triangoli i e i + Q sono il quad i."""
-        return trimesh.Trimesh(self.vertices, split(self.quads), process=False)
-
-
-def split(quads: np.ndarray) -> np.ndarray:
-    return np.concatenate([quads[:, [0, 1, 2]], quads[:, [0, 2, 3]]])
 
 
 def is_available() -> bool:
@@ -214,157 +209,156 @@ def close_tears(vertices: np.ndarray, fans: np.ndarray) -> tuple[np.ndarray, np.
     return vertices, np.concatenate([fans, added]), len(loops)
 
 
-def to_quads(vertices: np.ndarray, fans: np.ndarray) -> QuadMesh:
-    """Divide ogni faccia in tanti quad quanti sono i suoi angoli: angolo, metà lato, centro, metà lato."""
-    edges = build_edges(fans, len(vertices))
-    edge = np.empty(3 * len(fans), dtype=np.int64)
-    edge[edges.order] = np.repeat(np.arange(len(edges.counts)), edges.counts)
-    outer, middle = np.unique(edge[: len(fans)], return_inverse=True)
-    middle += len(vertices)
-    # Il triangolo precedente dello stesso ventaglio finisce dove questo comincia.
-    start, end = (fans[:, 2] * len(vertices) + fans[:, corner] for corner in range(2))
-    order = np.argsort(end)
-    before = order[np.searchsorted(end[order], start)]
-    quads = np.column_stack([fans[:, 0], middle, fans[:, 2], middle[before]])
-    return QuadMesh(*compact(np.vstack([vertices, vertices[edges.ends[outer]].mean(axis=1)]), quads))
-
-
-def drop_scraps(base: QuadMesh, side_mm: float) -> QuadMesh:
+def drop_scraps(vertices: np.ndarray, fans: np.ndarray, side_mm: float) -> tuple[np.ndarray, np.ndarray]:
     """Toglie i pezzi senza spessore: singole facce rimaste staccate e richiuse su se stesse."""
-    count, label = label_graph(np.concatenate([base.quads[:, :2], base.quads[:, 1:3], base.quads[:, 2:]]), len(base.vertices))
-    triangles = split(base.quads)
-    owner, cross = label[triangles[:, 0]], cross_products(base.vertices, triangles)
+    count, label = label_graph(np.concatenate([fans[:, :2], fans[:, 1:]]), len(vertices))
+    owner, cross = label[fans[:, 0]], cross_products(vertices, fans)
     area = np.bincount(owner, weights=np.linalg.norm(cross, axis=1), minlength=count) / 2
-    volume = np.bincount(owner, weights=(base.vertices[triangles[:, 0]] * cross).sum(axis=1), minlength=count) / 6
-    keep = (np.bincount(owner, minlength=count) > 2 * SCRAP_QUADS) | (2 * np.abs(volume) > SCRAP_THICKNESS * side_mm * area)
-    return QuadMesh(*compact(base.vertices, base.quads[keep[label[base.quads[:, 0]]]]))
+    volume = np.bincount(owner, weights=(vertices[fans[:, 0]] * cross).sum(axis=1), minlength=count) / 6
+    # Alla fine ogni triangolo di un ventaglio diventa un quad.
+    keep = (np.bincount(owner, minlength=count) > SCRAP_QUADS) | (2 * np.abs(volume) > SCRAP_THICKNESS * side_mm * area)
+    return compact(vertices, fans[keep[owner]])
 
 
-# --- ritorno sulla superficie --------------------------------------------------------------
-
-
-def vertex_normals(base: QuadMesh) -> np.ndarray:
-    a, b, c, d = (base.vertices[base.quads[:, corner]] for corner in range(4))
-    cross, corners = np.cross(c - a, d - b), base.quads.ravel()
-    return unit(np.column_stack([np.bincount(corners, weights=np.repeat(cross[:, axis], 4), minlength=len(base.vertices)) for axis in range(3)]))
-
-
-def average_of_neighbours(base: QuadMesh):
-    """Funzione che dà, per ogni vertice, la media di quelli a cui è unito."""
-    pairs = np.concatenate([base.quads[:, [corner, (corner + 1) % 4]] for corner in range(4)])
-    near, far = np.concatenate([pairs, pairs[:, ::-1]]).T
-    count = np.bincount(near, minlength=len(base.vertices))[:, None]
-    return lambda values: sums(near, values[far], len(count)) / count
-
-
-def land(reference: Reference, facing: np.ndarray, points: np.ndarray, normals: np.ndarray, cosine: float) -> tuple[np.ndarray, np.ndarray]:
-    """Punti più vicini sulla superficie, e quali guardano dalla stessa parte dei vertici."""
-    _, face, places = (np.asarray(found) for found in reference.tree.squared_distance(reference.vertices, reference.faces, points))
-    return places, (facing[face.ravel()] * normals).sum(axis=1) > cosine
-
-
-def settle(base: QuadMesh, reference: Reference) -> QuadMesh:
-    """Distribuisce i vertici lungo la superficie di riferimento, tenendoli sopra di essa, e scioglie gli incroci.
-
-    Dove il punto più vicino è sull'altra faccia di una parete, il vertice segue i suoi vicini.
-    """
-    facing = unit(cross_products(reference.vertices, reference.faces))
-    average = average_of_neighbours(base)
-    good = np.ones(len(base.vertices), dtype=bool)
-    for _ in range(RELAX_STEPS):
-        normals = vertex_normals(base) * good[:, None]
-        shift = average(base.vertices) - base.vertices
-        shift -= (shift * normals).sum(axis=1)[:, None] * normals
-        moved = QuadMesh(base.vertices + RELAX_FACTOR * shift, base.quads)
-        points, good = land(reference, facing, moved.vertices, vertex_normals(moved), 0)
-        moved.vertices[good] = points[good]
-        base = moved
-    return untie(base, reference, facing, average)
-
-
-def crossed_quads(base: QuadMesh) -> np.ndarray:
-    vertices, faces = as_arrays(base.triangles())
-    found = self_intersections(vertices, faces, build_edges(faces, len(vertices)), build_tree(vertices, faces))
-    return found["crossed_faces"] % len(base.quads)
-
-
-def untie(base: QuadMesh, reference: Reference, facing: np.ndarray, average) -> QuadMesh:
-    """Avvicina ai vicini i vertici delle facce incrociate, poi li riporta a metà strada verso la superficie."""
-    vertices, best = base.vertices.copy(), None
-    for turn in range(UNTIE_ROUNDS):
-        crossed = crossed_quads(QuadMesh(vertices, base.quads))
-        if best is None or len(crossed) < best[0]:
-            best = len(crossed), vertices.copy()
-        if not len(crossed):
-            break
-        moving = np.zeros(len(vertices), dtype=bool)
-        moving[base.quads[crossed]] = True
-        for _ in range(min(turn // 3, 2)):
-            moving |= average(moving.astype(float)[:, None])[:, 0] > 0
-        for _ in range(UNTIE_STEPS):
-            vertices[moving] = average(vertices)[moving]
-        places, good = land(reference, facing, vertices[moving], vertex_normals(QuadMesh(vertices, base.quads))[moving], UNTIE_COSINE)
-        vertices[np.flatnonzero(moving)[good]] = (vertices[moving][good] + places[good]) / 2
-    return QuadMesh(best[1], base.quads)
-
-
-def quad_remesh(mesh: trimesh.Trimesh, reference: Reference, quads: int, even: bool = False, guide: QuadMesh | None = None) -> tuple[QuadMesh, dict]:
-    """Base di circa quads facce, chiusa. mesh è la copia leggera, reference il modello a piena risoluzione.
-
-    even: quad tutti della stessa grandezza. Altrimenti sono più fitti dove c'è dettaglio e dove guide,
-    una base precedente, si scostava dal modello.
-    """
-    if not is_available():
-        raise QuadError("manca il pacchetto pyinstantmeshes")
-    side = float(np.sqrt(mesh.area / quads))
-    if even:
-        vertices, fans, tries = make_grid(mesh, max(1, quads // 4))
-    else:
-        inflated = Inflated(mesh, side, guide and guide.triangles())
-        vertices, fans, tries = make_grid(inflated.mesh, max(1, quads // 4))
-        vertices = inflated.restore(vertices, fans)
-    fans = drop_tangles(fans, len(vertices))
+def mend(vertices: np.ndarray, fans: np.ndarray, side_mm: float) -> tuple[Grid, int]:
+    """Reticolo chiuso e senza difetti. Restituisce anche il numero di strappi ricuciti."""
+    fans = drop_tangles(fans, len(vertices)) if len(fans) else fans
+    if not len(fans):
+        raise QuadError("il reticolo è tutto da rifare")
     vertices, fans, _ = split_pinches(vertices, fans)
     vertices, fans, tears = close_tears(vertices, fans)
     vertices, fans, _ = split_pinches(vertices, fans)
-    base = drop_scraps(to_quads(vertices, fans), side)
-    if not len(base.quads):
+    vertices, fans = drop_scraps(vertices, fans, side_mm)
+    if not len(fans):
         raise QuadError("la base non ha volume")
-    base = settle(base, reference)
-    # Precisione dell'OBJ: così i controlli valgono anche per il file scritto.
-    base.vertices = base.vertices.astype(np.float32).astype(np.float64)
-    return base, {"tries": tries, "tears_closed": tears, **check(base, reference, side)}
+    return Grid.from_fans(vertices, fans), tears
 
 
-def check(base: QuadMesh, reference: Reference, side_mm: float) -> dict:
-    """Controlli sulla base. lost_ratio è la parte di modello che la base non raggiunge."""
+# --- dal reticolo alla base ----------------------------------------------------------------
+
+
+def lay_grid(vertices: np.ndarray, fans: np.ndarray, target: Target, side_mm: float) -> tuple[Grid, QuadMesh, int]:
+    """Ripara il reticolo e lo adagia sul modello. Restituisce anche il numero di strappi ricuciti."""
+    grid, tears = mend(vertices, fans, side_mm)
+    for turn in range(CUT_ROUNDS + 1):
+        base, owner, _ = grid.to_quads()
+        base = lay(base, target)
+        crossed = crossed_quads(base)
+        if not len(crossed) or turn == CUT_ROUNDS:
+            return grid, base, tears
+        knotted = set(owner[crossed].tolist())
+        faces = [face for index, face in enumerate(grid.faces) if index not in knotted]
+        grid, more = mend(*to_fans(base.vertices[: len(grid.vertices)], faces), side_mm)
+        tears += more
+
+
+def wall_grid(mesh: trimesh.Trimesh, target: Target, quads: int, limit: int, wall_quads: int) -> tuple[Grid, QuadMesh, dict]:
+    """Reticolo di circa quads quad dove il modello è spesso, e più fitto dove è sottile. In tutto circa limit al massimo."""
+    side = float(np.sqrt(mesh.area / quads))
+    inflated = Inflated(mesh, side, wall_quads)
+    if quads * inflated.growth > limit:
+        # Con quad più grandi le zone sottili aumentano: la crescita vera è un po' maggiore di quella stimata.
+        side = float(np.sqrt(mesh.area * inflated.growth / limit))
+        inflated = Inflated(mesh, side, wall_quads)
+    vertices, fans, tries = make_grid(inflated.mesh, max(1, min(limit, round(inflated.growth * mesh.area / side**2)) // 4))
+    grid, base, tears = lay_grid(inflated.restore(vertices, fans), fans, target, side)
+    return grid, base, {"tries": tries, "tears_closed": tears, "wall_quads": wall_quads}
+
+
+def make_start(mesh: trimesh.Trimesh, target: Target, quads: int, limit: int, show) -> tuple[Grid, QuadMesh, dict]:
+    """Prova più reticoli e tiene quello con i fori e i pezzi più vicini a quelli del modello, già adagiato."""
+    vertices, faces = as_arrays(mesh)
+    count, label = label_graph(np.concatenate([faces[:, :2], faces[:, 1:]]), len(vertices))
+    area = np.bincount(label[faces[:, 0]], weights=mesh.area_faces, minlength=count)
+    pieces, holes = int((area > SCRAP_QUADS * mesh.area / quads).sum()), topology(mesh)["through_holes"]
+    best = None
+    for wall_quads in WALL_QUADS:
+        grid, base, info = wall_grid(mesh, target, quads, limit, wall_quads)
+        found = topology(base.triangles())
+        wrong = abs(found["components"] - max(1, pieces))
+        if None not in (holes, found["through_holes"]):  # si contano solo su una superficie chiusa
+            wrong += abs(found["through_holes"] - holes)
+        show({"quads": len(base.quads), "components": found["components"], "through_holes": found["through_holes"]})
+        score = wrong, len(crossed_quads(base))
+        if best is None or score < best[0]:
+            best = score, grid, base, info
+        if not wrong:
+            break
+    return best[1:]
+
+
+def refine(grid: Grid, base: QuadMesh, target: Target, limit: int, show) -> tuple[QuadMesh, bool]:
+    """Adatta la base al modello e la infittisce dove le normali si scostano, senza superare limit quad.
+
+    Restituisce anche se il limite ha lasciato intere delle facce da dividere.
+    """
+    limited = False
+    for step in range(DIVISIONS + 1):
+        base = sharpen(follow(base, target), target)
+        quad, angle, _ = target.compare(base)
+        show({"quads": len(base.quads), "bent_ratio": float((angle > MAX_ANGLE).mean())})
+        if step == DIVISIONS:
+            break
+        _, owner, halves = grid.to_quads()
+        face, size = owner[quad], len(grid.faces)
+        points, bent = np.bincount(face, minlength=size), np.bincount(face[angle > MAX_ANGLE], minlength=size)
+        bent[bent < np.maximum(MIN_BENT_POINTS, MAX_BENT_SHARE * points)] = 0
+        chosen = grid.choose(bent, limit)
+        limited |= bool((bent[~chosen] > 0).any())
+        if not chosen.any():
+            break
+        grid, base = grid.divide(chosen, base, halves)
+    return base, limited
+
+
+def quad_remesh(mesh: trimesh.Trimesh, target: Target, quads: int | None = None, even: bool = False, show=lambda stage: None) -> tuple[QuadMesh, dict]:
+    """Base chiusa. mesh è la copia leggera, target il modello a piena risoluzione.
+
+    even: quad tutti della stessa grandezza, circa quads. Altrimenti al massimo quads, più fitti dove c'è dettaglio.
+    """
+    if not is_available():
+        raise QuadError("manca il pacchetto pyinstantmeshes")
+    if even:
+        vertices, fans, tries = make_grid(mesh, max(1, quads // 4))
+        _, base, tears = lay_grid(vertices, fans, target, float(np.sqrt(mesh.area / quads)))
+        base, info = sharpen(follow(base, target), target), {"tries": tries, "tears_closed": tears}
+    else:
+        limit = quads or MAX_QUADS
+        grid, base, info = make_start(mesh, target, min(START_QUADS, limit // 2), limit // 2, show)
+        base, info["limited"] = refine(grid, base, target, limit, show)
+    base = base.rounded()
+    return base, {**info, **check(base, target)}
+
+
+def check(base: QuadMesh, target: Target) -> dict:
+    """Controlli su una superficie a quad, da passare già arrotondata: così valgono anche per il file scritto.
+
+    lost_ratio è la parte di modello che la base non raggiunge, bent_ratio quella con le normali fuori posto.
+    """
     surface = base.triangles()
-    vertices, faces = as_arrays(surface)
-    info = topology(surface)
+    info, side = topology(surface), float(np.sqrt(surface.area / len(base.quads)))
     lengths = np.linalg.norm(base.vertices[base.quads] - base.vertices[np.roll(base.quads, -1, axis=1)], axis=2).mean(axis=1)
-    there = distances(reference.points, vertices, faces, build_tree(vertices, faces))
+    _, angle, distance = target.compare(base)
     return {
-        "quads": len(base.quads), "vertices": len(base.vertices), "side_mm": side_mm,
+        "quads": len(base.quads), "vertices": len(base.vertices), "side_mm": side,
         "side_range_mm": np.percentile(lengths, [5, 95]).tolist(),
         **{key: info[key] for key in ("closed", "boundary_edges", "non_manifold_edges", "pinched_vertices", "components", "through_holes", "volume_mm3")},
-        "self_intersecting_faces": len(np.unique(crossed_quads(base))),
+        "self_intersecting_faces": len(crossed_quads(base)),
         "regular_vertices_ratio": float((np.bincount(base.quads.ravel()) == 4).mean()),
-        "lost_ratio": float((there > side_mm).mean()),
-        "p99_mm": float(np.percentile(there, 99)), "mean_mm": float(there.mean()), "max_mm": float(there.max()),
-        "max_at_mm": reference.points[there.argmax()].tolist(),
+        "bent_ratio": float((angle > MAX_ANGLE).mean()), "lost_ratio": float((distance > side).mean()),
+        "p99_mm": float(np.percentile(distance, 99)), "mean_mm": float(distance.mean()), "max_mm": float(distance.max()),
+        "max_at_mm": target.points[distance.argmax()].tolist(),
     }
 
 
-def make_base(
-    mesh: trimesh.Trimesh, reference: Reference, quads: int | None = None, show=lambda trial: None, even: bool = False
-) -> tuple[QuadMesh, dict]:
-    """Base con il numero di facce richiesto, o con quello che serve a seguire la forma."""
-    limit = MAX_DEVIATION * float(np.ptp(reference.vertices, axis=0).max())
-    # Con un numero solo, la prima base serve a sapere dove infittire la seconda.
-    counts, base = [quads] * (1 if even else 2) if quads else QUAD_STEPS, None
-    for count in counts:
-        base, info = quad_remesh(mesh, reference, count, even, base)
+def make_base(mesh: trimesh.Trimesh, target: Target, quads: int | None = None, even: bool = False, show=lambda stage: None) -> tuple[QuadMesh, dict]:
+    """Base con al massimo il numero di quad richiesto, o con quelli che servono a seguire la forma."""
+    if not even or quads:
+        return quad_remesh(mesh, target, quads, even, show)
+    limit = MAX_DEVIATION * float(np.ptp(target.vertices, axis=0).max())
+    for count in EVEN_STEPS:
+        base, info = quad_remesh(mesh, target, count, even)
         show(info)
-        if not quads and info["p99_mm"] <= limit:
+        if info["p99_mm"] <= limit:
             break
     return base, info

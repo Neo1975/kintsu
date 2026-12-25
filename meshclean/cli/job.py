@@ -12,11 +12,13 @@ import numpy as np
 from meshclean.core import decimate, diagnose, export, fill, flatten, io, quad, repair, report, thickness, voxel
 from meshclean.core.deviation import Reference, build_tree
 from meshclean.core.errors import MeshcleanError
+from meshclean.core.fit import Target, dress
 from meshclean.core.holes import describe
+from meshclean.core.quadmesh import QuadMesh
 from meshclean.core.topology import cross_products
 from meshclean.review import data
 
-from .show import base_warnings, diagnosis_warnings, hole_warnings, show_base, show_base_trial, show_diagnosis, show_flattening, show_holes, show_thickness, show_topology
+from .show import base_warnings, diagnosis_warnings, hole_warnings, show_base, show_base_step, show_closeness, show_diagnosis, show_flattening, show_holes, show_thickness, show_topology
 
 # 4 volte la tolleranza "resina, standard" (0,05 mm) delle specifiche.
 DEFAULT_VOXEL_MM = 0.2
@@ -369,11 +371,12 @@ def lighten(settings: Settings, session: Session, mesh, info: dict, reference: R
     return (mesh if light is None else light), info
 
 
-def make_base(settings: Settings, session: Session, light, info: dict, reference: Reference):
-    """Base a quad dalla copia leggera. None se non riesce: restano gli altri file."""
+def make_base(settings: Settings, session: Session, light, info: dict, reference: Reference) -> tuple | None:
+    """Base a quad dalla copia leggera, e la stessa con tutto il dettaglio. None se non riesce: restano gli altri file."""
     print("\nBase a quad...", flush=True)
+    target = Target(reference)
     try:
-        base, metrics = session.timed("base a quad", quad.make_base, light, reference, settings.quads, show_base_trial, settings.even_quads)
+        base, metrics = session.timed("base a quad", quad.make_base, light, target, settings.quads, settings.even_quads, show_base_step)
     except quad.QuadError as exc:
         session.report["quads"] = {"error": str(exc)}
         session.warn(f"la base a quad non è stata fatta: {exc}. Puoi farla in Blender dalla copia leggera, come spiega il README.")
@@ -382,7 +385,12 @@ def make_base(settings: Settings, session: Session, light, info: dict, reference
     show_base(metrics, info)
     for warning in base_warnings(metrics):
         session.warn(warning)
-    return base
+    print("\nBase con il dettaglio...", flush=True)
+    detailed = session.timed("base con il dettaglio", dress, base, target)
+    session.report["detailed"] = quad.check(detailed, target)
+    print(f"  quad                   {len(detailed.quads)}, quattro per ognuno della base")
+    show_closeness(session.report["detailed"])
+    return base, detailed
 
 
 @dataclass
@@ -433,15 +441,16 @@ def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
         for warning in hole_warnings(after):
             session.warn(warning)
     session.report["result"] = after
-    base = None
+    base = detailed = None
     if settings.sculpt:
         if settings.decimate:
-            base = make_base(settings, session, result, after, reference)
+            base, detailed = make_base(settings, session, result, after, reference) or (None, None)
         write(settings, session, "output", dense, "reference.obj")
         if settings.decimate:
             write(settings, session, "light_copy", result, "light.obj")
         if base:
             write(settings, session, "quad_base", base, "quads.obj")
+            write(settings, session, "quad_detailed", detailed, "detailed.obj")
     else:
         write(settings, session, "output", result, f"{'voxel' if remade else 'repaired'}.{settings.format}")
     return Built(result, after, "Dopo il voxel" if remade else "Dopo la riparazione", dense, flattened, base)
@@ -450,7 +459,7 @@ def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
 def write(settings: Settings, session: Session, key: str, mesh, suffix: str) -> None:
     """Scrive un risultato e ne segna il percorso nel rapporto."""
     path = settings.path(suffix)
-    quads = key == "quad_base"
+    quads = isinstance(mesh, QuadMesh)
     faces = mesh.quads if quads else mesh.faces
     save = (lambda: export.write_obj(mesh.vertices, faces, path)) if quads else (lambda: export.save_mesh(mesh, path))
     session.timed(f"scrittura, {suffix}", save)
