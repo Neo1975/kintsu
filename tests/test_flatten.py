@@ -61,6 +61,8 @@ class FlattenTest(unittest.TestCase):
         self.assertLess(found.mesh.vertices[top, 2].std(), 0.002)
         self.assertEqual(found.metrics["planes"], 6)
         self.assertLess(found.metrics["planes_rms_after_mm"], 0.002)
+        self.assertLess(found.metrics["on_plane_before_ratio"], 0.8)  # i fianchi sono già piani
+        self.assertGreater(found.metrics["on_plane_after_ratio"], 0.99)
         # Bordi, spigoli e fianchi restano almeno altrettanto vicini alla lastra ideale.
         before, after = (abs(box_distance(*vertices[~top].T, (18, 12, 4))) for vertices in (mesh.vertices, found.mesh.vertices))
         self.assertLess(after.mean(), before.mean())
@@ -83,6 +85,16 @@ class FlattenTest(unittest.TestCase):
         height = found.mesh.vertices[relief, 2].mean() - found.mesh.vertices[around, 2].mean()
         self.assertAlmostEqual(height, 0.5, delta=0.02)
         self.assertLess(found.mesh.vertices[around, 2].std(), 0.005)
+
+    def test_soft_relief_does_not_count_as_waves(self):
+        # Un rilievo sfumato alto 0,3 mm fa parte della zona piana, ma resta: il piano attorno è comunque esatto.
+        mesh = plate(0.05)
+        x, y, z = mesh.vertices.T
+        mesh.vertices[z > 3, 2] += (0.3 * np.exp(-((x - 5) ** 2 + y**2) / 4**2))[z > 3]
+        found, _ = self.flatten(mesh)
+        self.assertLess(found.metrics["planes_rms_after_mm"], 0.002)
+        self.assertGreater(found.metrics["on_plane_after_ratio"], 0.96)
+        self.assertLess(found.metrics["on_plane_after_ratio"], 0.99)
 
     def test_fold_is_kept(self):
         # Tetto con le falde inclinate di 6 gradi: due piani diversi, con lo spigolo al suo posto.

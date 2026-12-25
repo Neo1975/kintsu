@@ -75,6 +75,8 @@ PRECISION = 1e-4
 UNDO_RADIUS = 2.0
 UNDO_GROWTH = 1.6
 MAX_UNDO = 8
+# Distanza dal piano che non si distingue da zero.
+ON_PLANE_MM = 0.005
 
 
 def unit(vectors: np.ndarray) -> np.ndarray:
@@ -597,7 +599,11 @@ def flatten(mesh: trimesh.Trimesh, limit_mm: float, curves: bool) -> Flattened:
     moved = vertices - surface.vertices
     length, normals = np.linalg.norm(moved, axis=1), vertex_normals(surface)
     left = targets.away - (moved[targets.vertex] * targets.normal).sum(axis=1)
-    before, after = (float(np.sqrt(np.mean(away**2))) if planes else None for away in (targets.away, left))
+    # I rilievi oltre il limite restano interi: contarli farebbe sembrare ondulato un piano che non lo è.
+    plain = targets.shift == targets.away
+    before, after = (float(np.sqrt(np.mean(away[plain] ** 2))) if plain.any() else None for away in (targets.away, left))
+    weights = surface.vertex_area[targets.vertex]
+    on_plane = [float(weights[np.abs(away) <= ON_PLANE_MM].sum() / weights.sum()) if planes else None for away in (targets.away, left)]
     metrics = {
         "limit_mm": limit_mm,
         "curves": curves,
@@ -606,6 +612,8 @@ def flatten(mesh: trimesh.Trimesh, limit_mm: float, curves: bool) -> Flattened:
         "planes_levelled": targets.levelled,
         "planes_rms_before_mm": before,
         "planes_rms_after_mm": after,
+        "on_plane_before_ratio": on_plane[0],
+        "on_plane_after_ratio": on_plane[1],
         # Quasi piane, ma da spostare oltre il limite: restano com'erano.
         "bent_planes": [
             {"area_mm2": plane.area, "needed_mm": plane.needed_mm, "normal": plane.normal.tolist(), "center_mm": surface.tile_center[middle(surface, plane)].tolist()}

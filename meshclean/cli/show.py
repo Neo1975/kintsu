@@ -59,7 +59,7 @@ def show_thickness(thickness: dict) -> None:
     if not zones:
         print(f"  sotto {thickness['limit_mm']:g} mm            nessuna zona")
         return
-    print(f"  sotto {thickness['limit_mm']:g} mm            {len(zones)} zone, {thickness['thin_area_ratio']:.2%} della superficie")
+    print(f"  sotto {thickness['limit_mm']:g} mm            {'1 zona' if len(zones) == 1 else f'{len(zones)} zone'}, {thickness['thin_area_ratio']:.2%} della superficie")
     for zone in zones[:MAX_SHOWN_THIN]:
         print(f"    {zone['area_mm2']:6.1f} mm2 in {point(zone['center_mm'])}: spessore da {zone['thickness_mm']:.2f} mm")
 
@@ -96,7 +96,8 @@ def show_flattening(metrics: dict) -> None:
         print("  zone piane             nessuna abbastanza ampia")
     else:
         print(f"  zone piane             {metrics['planes']}, il {metrics['planes_area_ratio']:.0%} della superficie, {metrics['planes_levelled']} messe in orizzontale")
-        print(f"  distanza dal piano     in media {metrics['planes_rms_before_mm']:.4f} mm prima, {metrics['planes_rms_after_mm']:.4f} dopo")
+        rest = ". Il resto sono soprattutto rilievi lasciati interi" if metrics["on_plane_after_ratio"] < 0.9995 else ""
+        print(f"  sul piano              il {metrics['on_plane_before_ratio']:.1%} di quelle zone prima, il {metrics['on_plane_after_ratio']:.1%} dopo{rest}")
     print(f"  spostamento (mm)       medio {metrics['mean_mm']:.4f}, 99% entro {metrics['p99_mm']:.3f}, massimo {metrics['max_mm']:.3f}")
     if metrics["holes_max_change_mm"] >= 0.005:
         print(f"  fori passanti          il diametro cambia al massimo di {metrics['holes_max_change_mm']:.2f} mm")
@@ -131,6 +132,9 @@ def diagnosis_warnings(info: dict) -> list[str]:
     if info["cavities"]:
         warnings.append(f"il modello ha {info['cavities']} cavità interne. Il voxel remesh, se serve, le riempie.")
     if zones := info["thickness"].get("thin_zones"):
-        count = "1 zona è più sottile" if len(zones) == 1 else f"{len(zones)} zone sono più sottili"
-        warnings.append(f"{count} di {info['thickness']['limit_mm']:g} mm: in stampa possono rompersi o mancare. La più ampia è in {point(zones[0]['center_mm'])}.")
+        limit, where = f"{info['thickness']['limit_mm']:g} mm", point(zones[0]["center_mm"])
+        if len(zones) == 1:
+            warnings.append(f"una zona è più sottile di {limit}, in {where}: in stampa può rompersi o mancare.")
+        else:
+            warnings.append(f"{len(zones)} zone sono più sottili di {limit}: in stampa possono rompersi o mancare. La più ampia è in {where}.")
     return warnings
