@@ -184,8 +184,9 @@ Tra le parti sottili e vicine, come gli anelli di una cotta di maglia, il retico
 In Blender (provato con la 5.3, da script):
 
 1. Importa `drago_detailed.obj` con le opzioni predefinite: risulta dritto.
-2. Aggiungi il modificatore «Multiresolution» e premi una volta «Unsubdivide». Blender ritrova la base a quad e mette il dettaglio nel livello sopra. Non serve «Shrinkwrap».
-3. Se vuoi scolpire dettagli più fini, premi «Subdivide» per aggiungere livelli.
+2. Aggiungi il modificatore «Multiresolution» e premi una volta «Unsubdivide». Blender ritrova la base a quad e mette il dettaglio nel livello 1. Non serve «Shrinkwrap».
+3. Nel modificatore porta «Level Viewport» e «Sculpt» da 0 a 1. Blender li lascia a 0, quindi mostra solo la base, meno definita: a 1 torna la stessa superficie del file importato.
+4. Premi «Subdivide» solo se vuoi scolpire dettagli ancora più fini: ogni livello moltiplica le facce per quattro. Se l'hai premuto per sbaglio, riporta i due valori a 1 e premi «Delete Higher».
 
 Se la base non viene bene, seleziona la copia leggera e in «Object Data», «Remesh», «Quad» lancia «QuadriFlow Remesh» con 10-50 mila facce: è più lento e a volte lascia piccoli buchi, ma può riuscire dove l'altro sbaglia. Su Mac Intel è l'unica strada, perché `pyinstantmeshes` non ha una versione pronta.
 
