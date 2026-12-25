@@ -120,8 +120,14 @@ def show_base(info: dict, model: dict) -> None:
     print(f"  lato dei quad (mm)     in media {info['side_mm']:.2f}, quasi tutti tra {small:.2f} e {large:.2f}")
     print(f"  vertici regolari       {info['regular_vertices_ratio']:.1%}, cioè con 4 quad attorno")
     for name, key in (("componenti", "components"), ("fori passanti", "through_holes")):
-        lost = info[key] != model[key]
-        print(f"  {name:<22} {info[key]}" + (f", nel modello {model[key]}: i dettagli più piccoli di un quad si perdono" if lost else ""))
+        found, wanted, note = info[key], model[key], ""
+        if found is None:  # si contano solo su una superficie chiusa
+            found = "non si possono contare"
+        elif wanted is not None and found < wanted:
+            note = f", nel modello {wanted}: i dettagli più piccoli di un quad si perdono"
+        elif wanted is not None and found > wanted:
+            note = f", nel modello {wanted}: dove due pareti sono vicine il reticolo può unirle o spezzarle"
+        print(f"  {name:<22} {found}{note}")
     print(f"  facce incrociate       {info['self_intersecting_faces']}" + (", dove la parete è più sottile di un quad" if info["self_intersecting_faces"] else ""))
 
 

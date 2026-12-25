@@ -15,6 +15,7 @@ from trimesh.util import concatenate
 
 from meshclean.cli import job
 from meshclean.cli.main import main
+from meshclean.cli.show import show_base
 from meshclean.core import density, diagnose, quad
 from meshclean.core.density import Inflated
 from meshclean.core.deviation import Reference
@@ -301,6 +302,16 @@ class CommandTest(unittest.TestCase):
         self.assertIn("pyinstantmeshes", report["quads"]["error"])
         self.assertIn("ATTENZIONE: la base a quad non è stata fatta", output)
         self.assertTrue(Path(report["output"]).exists() and Path(report["light_copy"]).exists())
+
+    def test_counts_are_explained(self):
+        info = {"side_mm": 1, "side_range_mm": [0.5, 2], "regular_vertices_ratio": 0.9, "components": 1, "through_holes": 4, "self_intersecting_faces": 0}
+        for holes, wanted, expected in ((4, 2, "unirle o spezzarle"), (1, 2, "si perdono"), (2, 2, None), (None, 2, "non si possono contare"), (3, None, None)):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                show_base({**info, "through_holes": holes}, {"components": 1, "through_holes": wanted})
+            line = next(line for line in output.getvalue().splitlines() if "fori passanti" in line)
+            self.assertIn(expected or str(holes), line)
+            self.assertEqual("modello" in line, holes is not None and wanted is not None and holes != wanted)
 
     def test_options_that_do_not_fit(self):
         for wanted in (["--quads", "5000"], ["--even-quads"]):
