@@ -7,6 +7,8 @@ MAX_SHOWN_THIN = 5
 MAX_SHOWN_SHEETS = 3
 # Un buco è ampio se il suo tappo supera questa quota della superficie.
 MIN_WIDE_CAP = 1e-3
+# Parte di modello che la base a quad può non raggiungere senza un avviso.
+MAX_LOST_RATIO = 5e-3
 
 
 def point(values: list[float]) -> str:
@@ -105,6 +107,33 @@ def show_flattening(metrics: dict) -> None:
         print(f"  zone quasi piane       {len(bent)}, lasciate com'erano perché servirebbe più del limite:")
         for plane in bent[:MAX_SHOWN_BENT]:
             print(f"    {plane['area_mm2'] / 100:6.1f} cm2 in {point(plane['center_mm'])}: circa {plane['needed_mm']:.2f} mm")
+
+
+def show_base_trial(info: dict) -> None:
+    again = f", al tentativo {info['tries']}" if info["tries"] > 1 else ""
+    print(f"  {info['quads']:>9} quad   99% del modello entro {info['p99_mm']:.3f} mm, massimo {info['max_mm']:.2f}{again}", flush=True)
+
+
+def show_base(info: dict, model: dict) -> None:
+    """model: i controlli sul modello da cui viene la base."""
+    print(f"  lato dei quad (mm)     {info['side_mm']:.2f}")
+    print(f"  vertici regolari       {info['regular_vertices_ratio']:.1%}, cioè con 4 quad attorno")
+    for name, key in (("componenti", "components"), ("fori passanti", "through_holes")):
+        lost = info[key] != model[key]
+        print(f"  {name:<22} {info[key]}" + (f", nel modello {model[key]}: i dettagli più piccoli di un quad si perdono" if lost else ""))
+    print(f"  facce incrociate       {info['self_intersecting_faces']}" + (", dove la parete è più sottile di un quad" if info["self_intersecting_faces"] else ""))
+
+
+def base_warnings(info: dict) -> list[str]:
+    warnings = []
+    if not info["closed"] or info["non_manifold_edges"] or info["pinched_vertices"]:
+        warnings.append("la base a quad ha ancora difetti: in Blender «Multiresolution» può dare errori in quei punti.")
+    if info["lost_ratio"] > MAX_LOST_RATIO:
+        warnings.append(
+            f"la base a quad non raggiunge il {info['lost_ratio']:.1%} del modello, per esempio in {point(info['max_at_mm'])}: "
+            "sono parti più sottili dei quad. Con --quads e un numero più alto se ne perdono meno."
+        )
+    return warnings
 
 
 def hole_warnings(info: dict) -> list[str]:

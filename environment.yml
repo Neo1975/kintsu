@@ -16,3 +16,5 @@ dependencies:
       - libigl==2.6.3
       - pillow==13.0.0
       - fast-simplification==0.2.0
+      # Per i Mac Intel non c'è una versione pronta: lì si salta, e la base a quad si fa in Blender.
+      - pyinstantmeshes==1.0.0; platform_system != "Darwin" or platform_machine == "arm64"

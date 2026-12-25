@@ -54,13 +54,18 @@ def save_stl(mesh: trimesh.Trimesh, path: Path) -> None:
 
 
 def save_obj(mesh: trimesh.Trimesh, path: Path) -> None:
-    """Scrive un OBJ con Y verso l'alto, come lo aspettano Blender e gli altri programmi."""
-    x, y, z = np.asarray(mesh.vertices, dtype=np.float32).T
+    write_obj(mesh.vertices, mesh.faces, path)
+
+
+def write_obj(vertices: np.ndarray, faces: np.ndarray, path: Path) -> None:
+    """Scrive un OBJ di triangoli o quad con Y verso l'alto, come lo aspettano Blender e gli altri programmi."""
+    x, y, z = np.asarray(vertices, dtype=np.float32).T
+    faces = np.asarray(faces)
     with open(path, "wb") as file:
         file.write(b"# meshclean, in mm\n")
         # Nove cifre bastano a ritrovare identico ogni numero a 32 bit.
         file.writelines(format_rows("v %.9g %.9g %.9g\n", np.column_stack([x, z, -y])))
-        file.writelines(format_rows("f %d %d %d\n", np.asarray(mesh.faces) + 1))
+        file.writelines(format_rows("f" + " %d" * faces.shape[1] + "\n", faces + 1))
 
 
 def save_3mf(mesh: trimesh.Trimesh, path: Path) -> None:

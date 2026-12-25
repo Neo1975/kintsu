@@ -161,6 +161,15 @@ def save_thin(folder: Path, mesh: trimesh.Trimesh, missing: np.ndarray, thicknes
     return {**view, "title": "Spessori", "holes": [], "closed": [], "spots": [], "thin": thin, "thickness": about}
 
 
+def save_base(folder: Path, base, metrics: dict) -> dict:
+    """Vista della base a quad. La pagina disegna i lati contando che i triangoli i e i + Q formino il quad i."""
+    surface = base.triangles()
+    view = save_geometry(folder, "quads", np.asarray(surface.vertices), np.asarray(surface.faces))
+    spots = [{"label": f"Punto del modello più lontano dalla base, {comma(metrics['max_mm'], 2)} mm", "center_mm": metrics["max_at_mm"], "radius_mm": 3 * metrics["side_mm"]}]
+    keys = ("quads", "side_mm", "regular_vertices_ratio", "lost_ratio")
+    return {**view, "title": "Base a quad", "holes": [], "closed": [], "spots": spots, "base": {key: metrics[key] for key in keys}}
+
+
 def write_json(path: Path, value) -> None:
     """Scrittura in due tempi: se si interrompe, il file precedente resta intero."""
     temporary = path.with_name(path.name + ".tmp")

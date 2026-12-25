@@ -35,12 +35,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshclean", description="Diagnosi e riparazione di una mesh, fino ai file per la stampa o la scultura.")
     parser.add_argument("input", type=Path, help="file GLB, glTF, OBJ, STL o PLY, oppure una cartella _review da riaprire")
     parser.add_argument("--size", type=positive_mm, metavar="MM", help="lato maggiore del modello finito. Obbligatoria per la stampa")
-    parser.add_argument("--target", choices=["print", "sculpt"], default="print", help="print: un file da stampare. sculpt: due OBJ, il modello pulito a piena risoluzione e una copia leggera su cui fare i quad (predefinito: print)")
+    parser.add_argument("--target", choices=["print", "sculpt"], default="print", help="print: un file da stampare. sculpt: il modello pulito a piena risoluzione e una base a quad, in OBJ (predefinito: print)")
     parser.add_argument("--process", choices=list(MIN_THICKNESS_MM), default="resin", help="resina o filamento (predefinito: resin)")
     parser.add_argument("--min-thickness", type=positive_mm, metavar="MM", help="segnala le pareti più sottili di così (predefinito: 0,6 a resina, 1 a filamento)")
     parser.add_argument("--diagnose", action="store_true", help="solo diagnosi e rapporto, senza riparazione né altri file")
     parser.add_argument("--review", action="store_true", help="alla fine apre nel browser la pagina per rivedere i fori")
     parser.add_argument("--format", choices=["stl", "3mf"], help="formato del file da stampare (predefinito: stl)")
+    parser.add_argument("--quads", type=face_count, metavar="N", help="facce della base a quad per la scultura (predefinito: da 10.000 a 50.000, secondo la forma)")
     parser.add_argument("--up", choices=["y", "z"], help="asse verso l'alto nel file (predefinito: y per GLB e OBJ, z per STL e PLY)")
     parser.add_argument("--hole-limit", type=positive_mm, default=HOLE_LIMIT_MM, metavar="MM", help=f"i fori passanti fino a questo diametro sono difetti (predefinito {HOLE_LIMIT_MM:g})")
     parser.add_argument("--voxel", type=positive_mm, metavar="MM", help=f"esegue comunque il voxel remesh, con questo lato. Senza, si usa solo se serve, a {DEFAULT_VOXEL_MM}")
@@ -63,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("con un file serve --size: il lato maggiore del modello finito, in mm")
     if args.format and sculpt:
         parser.error("--format vale solo per la stampa: per la scultura i file sono sempre OBJ")
+    if args.quads and (not sculpt or args.no_decimate):
+        parser.error("--quads serve solo con --target sculpt, e senza --no-decimate")
     if args.flatten_limit and not args.flatten:
         parser.error("--flatten-limit serve solo insieme a --flatten")
     try:
@@ -75,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
                 diagnose_only=args.diagnose, review=args.review,
                 quality=args.quality, tolerance=args.tolerance, faces=args.faces or (SCULPT_FACES if sculpt else None), decimate=not args.no_decimate,
                 flatten=args.flatten, flatten_limit=args.flatten_limit or DEFAULT_FLATTEN_MM, min_thickness=args.min_thickness,
-                format=args.format or "stl", target=args.target, size_given=args.size is not None,
+                format=args.format or "stl", target=args.target, size_given=args.size is not None, quads=args.quads,
             )
             if folder := process(settings):
                 open_review(folder, rebuild)

@@ -2,7 +2,7 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M5, senza la decimazione planare.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza, segnala le zone troppo sottili e scrive un STL o un 3MF in mm e un rapporto JSON. Per la scultura prepara invece due OBJ, ma non fa ancora la base a quad (M6). Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
+**Stato: fase M6, senza la decimazione planare.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza, segnala le zone troppo sottili e scrive un STL o un 3MF in mm e un rapporto JSON. Per la scultura prepara invece il modello pulito a piena risoluzione e una base a quad, in OBJ. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
 Non sceglie ancora da solo il lato del voxel.
 
 ## Installazione su Windows 11
@@ -36,7 +36,7 @@ Non sceglie ancora da solo il lato del voxel.
 Se avevi già l'ambiente di una fase precedente, dopo aver aggiornato i file bastano le librerie nuove:
 
 ```bat
-python -m pip install libigl==2.6.3 pillow==13.0.0 fast-simplification==0.2.0
+python -m pip install libigl==2.6.3 pillow==13.0.0 fast-simplification==0.2.0 pyinstantmeshes==1.0.0
 ```
 
 Su Mac Intel e Linux: [Miniforge](https://github.com/conda-forge/miniforge) per il proprio sistema, poi i passi 4-6 da terminale.
@@ -74,7 +74,8 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--quality` | `draft`, `standard` (predefinito) o `detailed`: quanto può scostarsi la superficie quando si riducono le facce |
 | `--tolerance` | lo scostamento ammesso in mm, al posto di `--quality` |
 | `--faces` | numero di facce finale, al posto della tolleranza. Per la scultura è quello della copia leggera |
-| `--no-decimate` | non riduce le facce |
+| `--quads` | solo per la scultura: numero di facce della base a quad. Senza, da 10.000 a 50.000 secondo la forma |
+| `--no-decimate` | non riduce le facce. Per la scultura salva solo il riferimento |
 | `--flatten` | `planes` spiana le zone piane, `all` toglie le ondulazioni anche da quelle curve. Senza, la superficie non viene spianata |
 | `--flatten-limit` | spostamento massimo della spianatura in mm. Predefinito 0,2 |
 | `--hole-limit` | i fori passanti fino a questo diametro in mm sono difetti. Predefinito 1 |
@@ -164,19 +165,24 @@ Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indica
 python -m meshclean "C:\percorso\drago.glb" --target sculpt
 ```
 
-La mesh viene riparata come per la stampa, poi si salvano due OBJ:
+La mesh viene riparata come per la stampa, poi si salvano tre OBJ, sovrapposti e in mm:
 
 - `out\drago_reference.obj`: il modello pulito a piena risoluzione, con tutto il dettaglio;
-- `out\drago_light.obj`: una copia da circa 150.000 triangoli, chiusa e con gli stessi fori, su cui fare i quad. Con `--no-decimate` non viene scritta.
+- `out\drago_quads.obj`: la base su cui scolpire, chiusa e fatta solo di quad regolari;
+- `out\drago_light.obj`: una copia da circa 150.000 triangoli. Serve solo se la base non va bene e vuoi rifarla con un altro programma.
 
-`--size` è facoltativa: senza, il lato maggiore diventa 100 mm e la tolleranza lo 0,1% della diagonale. I limiti in mm, come quello dei fori, valgono per quella grandezza.
+La base parte da 10.000 quad e sale a 25.000 o 50.000 finché il 99% del modello dista meno dell'1% della sua grandezza. Per decidere tu usa `--quads N`. Le parti più sottili di un quad, come un filo o un foro stretto, possono sparire o spezzarsi: il programma lo segnala, e con più quad se ne perdono meno. Con `--review` la pagina ha la vista «Base a quad», con i lati disegnati e il punto più lontano dal modello.
 
-La base a quad per ora si fa in Blender (passaggi non ancora provati con questi file):
+`--size` è facoltativa: senza, il lato maggiore diventa 100 mm e la tolleranza lo 0,1% della diagonale. I limiti in mm, come quello dei fori, valgono per quella grandezza. Con `--no-decimate` si salva solo il riferimento.
 
-1. Importa i due OBJ con le opzioni predefinite: risultano dritti e sovrapposti.
-2. Seleziona la copia leggera. In «Object Data», «Remesh», scegli «Quad» e lancia «QuadriFlow Remesh» con 10-50 mila facce.
-3. Aggiungi il modificatore «Multiresolution» e suddividi finché le facce sono circa quante quelle del riferimento.
-4. Aggiungi «Shrinkwrap» con il riferimento come bersaglio e applicalo: il dettaglio passa sulla base a quad.
+In Blender (provato con la 5.3, da script):
+
+1. Importa `drago_quads.obj` e `drago_reference.obj` con le opzioni predefinite: risultano dritti e sovrapposti.
+2. Alla base aggiungi il modificatore «Multiresolution» e premi due volte «Subdivide», oppure «Simple» se vuoi conservare gli spigoli. Con 25.000 quad si arriva a 400.000 facce.
+3. Aggiungi «Shrinkwrap» con il riferimento come bersaglio e applicalo: il dettaglio passa sui livelli di «Multiresolution».
+4. Nascondi il riferimento e scolpisci.
+
+Se la base non viene bene, seleziona la copia leggera e in «Object Data», «Remesh», «Quad» lancia «QuadriFlow Remesh» con 10-50 mila facce: è più lento e a volte lascia piccoli buchi, ma può riuscire dove l'altro sbaglia. Su Mac Intel è l'unica strada, perché `pyinstantmeshes` non ha una versione pronta.
 
 ## Come leggere la diagnosi
 
@@ -215,9 +221,11 @@ La mesh è «chiusa e sana» se non ha buchi, spigoli non-manifold, facce incroc
 
 - `conda` non riconosciuto: stai usando PowerShell o il Prompt normale invece di Miniforge Prompt.
 - `ModuleNotFoundError: openvdb`: manca `conda activate meshclean`.
-- `ModuleNotFoundError: igl` o `fast_simplification`: mancano le librerie delle fasi successive alla prima, vedi sopra.
+- `ModuleNotFoundError: igl` o `fast_simplification`, oppure l'avviso «manca il pacchetto pyinstantmeshes»: mancano le librerie delle fasi successive alla prima, vedi sopra.
 - Per ricominciare da capo: `conda env remove -n meshclean`, poi di nuovo il passo 4.
 
 ## Componenti di altri
 
 La pagina di revisione include [three.js](https://threejs.org) 0.188.0, licenza MIT, in `meshclean/review/static/vendor`.
+
+La base a quad usa [Instant Meshes](https://github.com/wjakob/instant-meshes) attraverso [pyinstantmeshes](https://github.com/greenbrettmichael/pyinstantmeshes), entrambi con licenza BSD. Si installa con l'ambiente e non è incluso nel progetto.

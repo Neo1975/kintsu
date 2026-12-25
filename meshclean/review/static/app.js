@@ -43,11 +43,12 @@ function surface(inside) {
   return material;
 }
 const lightMaterial = surface(false), patchMaterial = surface(true);
+const wireMaterial = new THREE.LineBasicMaterial({ color: 0x30343a, transparent: true, opacity: 0.55 });
 const cutPlane = new THREE.Plane();
 const markers = new THREE.Group(), loops = new THREE.Group();
 scene.add(markers, loops);
 
-let data, view, lightMesh, patchMesh;
+let data, view, lightMesh, patchMesh, wires;
 let selected = null;      // { kind: "hole" | "closed" | "spots" | "bent" | "thin" | "point", index, center, radius }
 let request = 0;          // per scartare le risposte arrivate tardi
 let flight = null;
@@ -95,6 +96,19 @@ function swap(old, geometry, material) {
   return mesh;
 }
 
+// I lati dei quad: i triangoli i e i + Q formano il quad i, e la diagonale in comune non si disegna.
+function quadLines(geometry) {
+  const corners = geometry.index.array, half = corners.length / 2, lines = new Uint32Array(half / 3 * 8);
+  for (let i = 0, k = 0; i < half; i += 3, k += 8) {
+    const [a, b, c, d] = [corners[i], corners[i + 1], corners[i + 2], corners[half + i + 2]];
+    lines.set([a, b, b, c, c, d, d, a], k);
+  }
+  const drawn = new THREE.BufferGeometry();
+  drawn.setAttribute("position", geometry.getAttribute("position"));
+  drawn.setIndex(new THREE.BufferAttribute(lines, 1));
+  return new THREE.LineSegments(drawn, wireMaterial);
+}
+
 const say = (text) => {
   $("message").textContent = text;
   $("message").hidden = !text;
@@ -113,6 +127,8 @@ async function openView(name) {
   for (const material of [lightMaterial, patchMaterial]) {
     material.vertexColors = isMap();
     material.color.set(isMap() ? 0xffffff : 0xb9bec6);
+    // Con i lati disegnati sopra, la superficie arretra di un soffio per non coprirli.
+    Object.assign(material, { polygonOffset: Boolean(view.base), polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
     material.needsUpdate = true;
   }
   $("legend").hidden = !isMap();
@@ -123,6 +139,13 @@ async function openView(name) {
   setCut(false);
   zone.radius.value = 0;
   patchMesh = swap(patchMesh);
+  if (wires) {
+    scene.remove(wires);
+    wires.geometry.dispose();
+  }
+  // Una base enorme arriva alleggerita: non ha più i suoi quad.
+  wires = view.base?.quads * 6 === geometry.index.count ? quadLines(geometry) : null;
+  if (wires) scene.add(wires);
   lightMesh = swap(lightMesh, geometry, lightMaterial);
   size = Math.hypot(...view.high_mm.map((x, i) => x - view.low_mm[i]));
   say("");
@@ -293,7 +316,7 @@ function draw() {
     current.classList.add("selected");
     current.scrollIntoView({ block: "nearest" });
   }
-  $("summary").textContent = view.flattening ? aboutFlattening(view.flattening) : view.thickness ? aboutThickness(view.thickness) : aboutHoles();
+  $("summary").textContent = view.flattening ? aboutFlattening(view.flattening) : view.thickness ? aboutThickness(view.thickness) : view.base ? aboutBase(view.base) : aboutHoles();
   drawFocus();
   drawMarks();
 }
@@ -308,6 +331,12 @@ function aboutThickness({ limit_mm, thin_area_ratio, zones }) {
   const share = (thin_area_ratio * 100).toFixed(2).replace(".", ",");
   return `Le pareti più sottili di ${mm(limit_mm)} mm: ${zones === 1 ? "1 zona" : `${zones} zone`}, il ${share}% della superficie. Possono rompersi o mancare in stampa. `
     + "Punte e spigoli non sono segnati, perché lì lo spessore va sempre a zero. Il programma non ispessisce nulla da solo.";
+}
+
+function aboutBase({ quads, side_mm, regular_vertices_ratio, lost_ratio }) {
+  const share = (ratio) => (ratio * 100).toFixed(1).replace(".", ",");
+  return `La base su cui scolpire: ${quads.toLocaleString("it")} quad con il lato di circa ${mm(side_mm)} mm, il ${share(regular_vertices_ratio)}% dei vertici è regolare. `
+    + `Il dettaglio non è qui: si riporta in Blender dal modello di riferimento. Le parti più sottili di un quad si perdono, in tutto il ${share(lost_ratio)}% della superficie.`;
 }
 
 function aboutHoles() {
@@ -473,7 +502,7 @@ function setCut(on) {
   $("cut").setAttribute("aria-pressed", on);
   $("depth").hidden = !on;
   $("depth").value = 0;
-  for (const material of [lightMaterial, patchMaterial]) {
+  for (const material of [lightMaterial, patchMaterial, wireMaterial]) {
     material.clippingPlanes = on ? [cutPlane] : null;
     material.needsUpdate = true;
   }

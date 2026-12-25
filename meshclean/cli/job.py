@@ -9,14 +9,14 @@ from pathlib import Path
 
 import numpy as np
 
-from meshclean.core import decimate, diagnose, export, fill, flatten, io, repair, report, thickness, voxel
+from meshclean.core import decimate, diagnose, export, fill, flatten, io, quad, repair, report, thickness, voxel
 from meshclean.core.deviation import Reference, build_tree
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.holes import describe
 from meshclean.core.topology import cross_products
 from meshclean.review import data
 
-from .show import diagnosis_warnings, hole_warnings, show_diagnosis, show_flattening, show_holes, show_thickness, show_topology
+from .show import base_warnings, diagnosis_warnings, hole_warnings, show_base, show_base_trial, show_diagnosis, show_flattening, show_holes, show_thickness, show_topology
 
 # 4 volte la tolleranza "resina, standard" (0,05 mm) delle specifiche.
 DEFAULT_VOXEL_MM = 0.2
@@ -69,6 +69,7 @@ class Settings:
     format: str = "stl"
     target: str = "print"  # oppure "sculpt"
     size_given: bool = True
+    quads: int | None = None
 
     @property
     def sculpt(self) -> bool:
@@ -102,7 +103,7 @@ class Session:
             "parameters": {
                 "target": settings.target, "size_mm": settings.size, "process": settings.process, "hole_limit_mm": settings.hole_limit,
                 "diagnose_only": settings.diagnose_only,
-                "tolerance_mm": settings.tolerance_mm, "faces": settings.faces, "decimate": settings.decimate,
+                "tolerance_mm": settings.tolerance_mm, "faces": settings.faces, "decimate": settings.decimate, "quads": settings.quads,
                 "flatten": settings.flatten, "flatten_limit_mm": settings.flatten_limit, "min_thickness_mm": settings.thickness_mm,
             },
             "warnings": self.warnings,
@@ -122,7 +123,7 @@ class Session:
     def show_times(self) -> None:
         print("\nTempi (s)")
         for name, seconds in self.times.items():
-            print(f"  {name:<20} {seconds:.2f}")
+            print(f"  {name:<24} {seconds:.2f}")
 
 
 def inspect(settings: Settings, session: Session) -> tuple:
@@ -321,7 +322,7 @@ def show_trial(trial: dict) -> None:
     print(f"  {trial['triangles']:>9} facce  99% entro {trial['p99_mm']:.4f} mm, massimo {trial['max_mm']:.3f}  {outcome}{spots}", flush=True)
 
 
-def lighten(settings: Settings, session: Session, mesh, info: dict, repaired=None) -> tuple:
+def lighten(settings: Settings, session: Session, mesh, info: dict, reference: Reference, repaired=None) -> tuple:
     """Riduce le facce entro la tolleranza. repaired è la mesh entrata nel voxel remesh, se è servito.
 
     Il confronto è con la mesh riparata: fuori dalle zone ricostruite, da escludere, è quella originale.
@@ -330,7 +331,6 @@ def lighten(settings: Settings, session: Session, mesh, info: dict, repaired=Non
     tolerance = settings.tolerance_mm
     goal = f"a {settings.faces} facce" if settings.faces else f"entro {tolerance:g} mm"
     print(f"\n{'Copia leggera' if settings.sculpt else 'Decimazione'} {goal}...", flush=True)
-    reference = session.timed("riferimento", Reference, mesh)
     light, checks, deviation, trials = session.timed(
         "decimazione", decimate.decimate, mesh, info, reference, tolerance, settings.faces, show_trial
     )
@@ -367,6 +367,22 @@ def lighten(settings: Settings, session: Session, mesh, info: dict, repaired=Non
     return (mesh if light is None else light), info
 
 
+def make_base(settings: Settings, session: Session, light, info: dict, reference: Reference):
+    """Base a quad dalla copia leggera. None se non riesce: restano gli altri file."""
+    print("\nBase a quad...", flush=True)
+    try:
+        base, metrics = session.timed("base a quad", quad.make_base, light, reference, settings.quads, show_base_trial)
+    except quad.QuadError as exc:
+        session.report["quads"] = {"error": str(exc)}
+        session.warn(f"la base a quad non è stata fatta: {exc}. Puoi farla in Blender dalla copia leggera, come spiega il README.")
+        return None
+    session.report["quads"] = metrics
+    show_base(metrics, info)
+    for warning in base_warnings(metrics):
+        session.warn(warning)
+    return base
+
+
 @dataclass
 class Built:
     """Risultato: mesh e controlli, più ciò che serve per le viste della pagina."""
@@ -376,6 +392,7 @@ class Built:
     title: str
     dense: object  # il risultato prima di ridurre le facce
     flattened: object  # la spianatura, se richiesta
+    base: object = None  # la base a quad per la scultura
 
 
 def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
@@ -398,7 +415,8 @@ def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
     changed = remade or flattened or session.report.get("repair", {}).get("holes_closed")
     after = check_thickness(settings, session, dense, after, bool(changed))
     if settings.decimate:
-        result, after = lighten(settings, session, result, after, repaired)
+        reference = session.timed("riferimento", Reference, dense)
+        result, after = lighten(settings, session, dense, after, reference, repaired)
     if not remade:
         show_topology("Copia leggera" if settings.sculpt and settings.decimate else "Risultato", after)
         print(f"  facce incrociate       {after['self_intersecting_faces']}")
@@ -413,21 +431,29 @@ def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
         for warning in hole_warnings(after):
             session.warn(warning)
     session.report["result"] = after
+    base = None
     if settings.sculpt:
+        if settings.decimate:
+            base = make_base(settings, session, result, after, reference)
         write(settings, session, "output", dense, "reference.obj")
         if settings.decimate:
             write(settings, session, "light_copy", result, "light.obj")
+        if base:
+            write(settings, session, "quad_base", base, "quads.obj")
     else:
         write(settings, session, "output", result, f"{'voxel' if remade else 'repaired'}.{settings.format}")
-    return Built(result, after, "Dopo il voxel" if remade else "Dopo la riparazione", dense, flattened)
+    return Built(result, after, "Dopo il voxel" if remade else "Dopo la riparazione", dense, flattened, base)
 
 
 def write(settings: Settings, session: Session, key: str, mesh, suffix: str) -> None:
     """Scrive un risultato e ne segna il percorso nel rapporto."""
     path = settings.path(suffix)
-    session.timed("scrittura" if key == "output" else "scrittura, copia", export.save_mesh, mesh, path)
+    quads = key == "quad_base"
+    faces = mesh.quads if quads else mesh.faces
+    save = (lambda: export.write_obj(mesh.vertices, faces, path)) if quads else (lambda: export.save_mesh(mesh, path))
+    session.timed(f"scrittura, {suffix}", save)
     session.report[key] = str(path.resolve())
-    print(f"\nScritto {path.resolve()} ({len(mesh.faces)} triangoli, {path.stat().st_size / 1e6:.1f} MB)")
+    print(f"\nScritto {path.resolve()} ({len(faces)} {'quad' if quads else 'triangoli'}, {path.stat().st_size / 1e6:.1f} MB)")
 
 
 def thin_view(settings: Settings, session: Session, folder: Path, mesh, info: dict) -> list[dict]:
@@ -445,6 +471,8 @@ def save_result(settings: Settings, session: Session, scene: dict, before: dict,
         views.append(session.timed("pagina, spianatura", data.save_shifts, folder, found.mesh, found.shift, found.metrics))
     views += thin_view(settings, session, folder, built.dense, built.info)
     views.append(session.timed("pagina, risultato", data.save_view, folder, "result", built.title, built.mesh, built.info))
+    if built.base:
+        views.append(session.timed("pagina, base a quad", data.save_base, folder, built.base, session.report["quads"]))
     scene["views"] = views
     scene["applied"] = [bool(hole["defect"]) for hole in before["through_hole_list"]]
     data.save_scene(folder, scene)
