@@ -53,7 +53,11 @@ TIMEOUT_S = 900
 SCRIPT = """
 import os, sys, pyinstantmeshes
 try:
-    pyinstantmeshes.remesh_file("in.obj", "out.obj", target_face_count=int(sys.argv[1]), crease_angle=float(sys.argv[2]), deterministic=True)
+    # extrinsic: i lati seguono spigoli e curve del modello. La lisciatura si fa dopo, senza perdere le parti sottili.
+    pyinstantmeshes.remesh_file(
+        "in.obj", "out.obj", target_face_count=int(sys.argv[1]), crease_angle=float(sys.argv[2]),
+        extrinsic=True, smooth_iterations=0, deterministic=True,
+    )
 except RuntimeError:
     # Scritto il file, il pacchetto lo rilegge e si ferma se trova facce di due vertici: il file però è completo.
     if not os.path.exists("out.obj"):

@@ -10,6 +10,7 @@ from unittest import mock
 
 import numpy as np
 from trimesh.creation import box, cylinder, icosphere, torus
+from trimesh.transformations import rotation_matrix
 from trimesh.util import concatenate
 
 from meshclean.cli import job
@@ -147,6 +148,17 @@ class InstantMeshesTest(unittest.TestCase):
             self.assertAlmostEqual(info["volume_mm3"] / mesh.volume, 1, delta=0.02)
             sides = np.linalg.norm(base.vertices[base.quads] - base.vertices[np.roll(base.quads, -1, axis=1)], axis=2)
             self.assertLess(sides.std() / sides.mean(), 0.2)
+
+    def test_sides_follow_the_shape(self):
+        # Su un cilindro inclinato i lati corrono lungo l'asse e attorno, non in diagonale.
+        can, turn = cylinder(10, 60, sections=96).subdivide_to_size(1.5), rotation_matrix(0.7, [1, 2, 3])
+        can.apply_transform(turn)
+        base, _ = quad.quad_remesh(can, Reference(can), 3000)
+        corners = (base.vertices @ turn[:3, :3])[base.quads]
+        middle, along = corners.mean(axis=1), quad.unit(corners[:, 1] + corners[:, 2] - corners[:, 0] - corners[:, 3])[:, 2]
+        wall = (abs(middle[:, 2]) < 27) & (np.hypot(middle[:, 0], middle[:, 1]) > 9)
+        angle = np.degrees(np.arccos(np.clip(abs(along[wall]), 0, 1)))
+        self.assertGreater((np.minimum(angle, 90 - angle) < 15).mean(), 0.9)
 
     def test_number_of_quads_follows_the_shape(self):
         ball, seen = icosphere(5, 50), []

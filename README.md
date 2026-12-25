@@ -171,15 +171,17 @@ La mesh viene riparata come per la stampa, poi si salvano tre OBJ, sovrapposti e
 - `out\drago_quads.obj`: la base su cui scolpire, chiusa e fatta solo di quad regolari;
 - `out\drago_light.obj`: una copia da circa 150.000 triangoli. Serve solo se la base non va bene e vuoi rifarla con un altro programma.
 
-La base parte da 10.000 quad e sale a 25.000 o 50.000 finché il 99% del modello dista meno dell'1% della sua grandezza. Per decidere tu usa `--quads N`. Le parti più sottili di un quad, come un filo o un foro stretto, possono sparire o spezzarsi: il programma lo segnala, e con più quad se ne perdono meno. Con `--review` la pagina ha la vista «Base a quad», con i lati disegnati e il punto più lontano dal modello.
+I lati dei quad seguono spigoli e curve del modello; la loro grandezza è la stessa ovunque, perché ogni zona si possa scolpire con lo stesso dettaglio.
+
+La base parte da 10.000 quad e sale a 25.000 o 50.000 finché il 99% del modello dista meno dell'1% della sua grandezza. Per decidere tu usa `--quads N`. Le parti larghe pochi quad possono schiacciarsi; quelle più sottili di un quad, come un filo o un foro stretto, possono sparire o spezzarsi. Il programma lo segnala, e con più quad se ne perdono meno. Con `--review` la pagina ha la vista «Base a quad», con i lati disegnati e il punto più lontano dal modello.
 
 `--size` è facoltativa: senza, il lato maggiore diventa 100 mm e la tolleranza lo 0,1% della diagonale. I limiti in mm, come quello dei fori, valgono per quella grandezza. Con `--no-decimate` si salva solo il riferimento.
 
 In Blender (provato con la 5.3, da script):
 
 1. Importa `drago_quads.obj` e `drago_reference.obj` con le opzioni predefinite: risultano dritti e sovrapposti.
-2. Alla base aggiungi il modificatore «Multiresolution» e premi due volte «Subdivide», oppure «Simple» se vuoi conservare gli spigoli. Con 25.000 quad si arriva a 400.000 facce.
-3. Aggiungi «Shrinkwrap» con il riferimento come bersaglio e applicalo: il dettaglio passa sui livelli di «Multiresolution».
+2. Alla base aggiungi il modificatore «Multiresolution» e premi due volte «Simple», che resta più vicino al modello di «Subdivide». Con 25.000 quad si arriva a 400.000 facce.
+3. Aggiungi «Shrinkwrap» con il riferimento come bersaglio, metodo «Target Normal Project», e applicalo. Blender avvisa che non è il primo modificatore: va bene così, il dettaglio passa sui livelli di «Multiresolution».
 4. Nascondi il riferimento e scolpisci.
 
 Se la base non viene bene, seleziona la copia leggera e in «Object Data», «Remesh», «Quad» lancia «QuadriFlow Remesh» con 10-50 mila facce: è più lento e a volte lascia piccoli buchi, ma può riuscire dove l'altro sbaglia. Su Mac Intel è l'unica strada, perché `pyinstantmeshes` non ha una versione pronta.
