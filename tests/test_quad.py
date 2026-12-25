@@ -138,7 +138,7 @@ class LatticeTest(unittest.TestCase):
     def divide(self, lattice, error, limit):
         chosen = lattice.choose(error, limit)
         base, _, halves = lattice.to_quads()
-        return *lattice.divide(chosen, base, halves), chosen
+        return *lattice.divide(chosen, base, halves)[:2], chosen
 
     def assert_closed(self, base):
         info = diagnose.topology(base.triangles())
@@ -170,6 +170,21 @@ class LatticeTest(unittest.TestCase):
             gap = Reference(surface).tree.squared_distance(np.asarray(surface.vertices), np.asarray(surface.faces), points)[0]
             self.assertLess(np.sqrt(np.max(gap)), 1e-6)
             self.assertAlmostEqual(smaller.triangles().volume, surface.volume)
+
+    def test_dividing_twice_does_not_cross_a_close_wall(self):
+        """Accanto a facce già divise la diagonale dei quad cambia: dove la parete è sottilissima la faccia resta intera."""
+        lattice, base, _ = self.divide(self.lattice, (np.abs(self.centers - [6, 6, 1]) < [2.5, 4, 2]).all(axis=1).astype(float), 10**6)
+        # Lamina ondulata: sopra e sotto hanno gli stessi quad e le stesse onde, a distanza minima. Poi si divide solo sopra.
+        bumps, place = np.random.default_rng(1).normal(scale=0.1, size=(100, 100)), np.round(base.vertices[:, :2] * 8).astype(int)
+        base.vertices[:, 2] = base.vertices[:, 2] * 0.002 + bumps[place[:, 0], place[:, 1]]
+        above = np.array([lattice.vertices[face][:, 2].min() == 2 for face in lattice.faces])
+        halves, bent = lattice.to_quads()[2], (above & (lattice.level == 0)).astype(float)
+        self.assertEqual(len(crossed_quads(base)), 0)
+        self.assertGreater(len(crossed_quads(lattice.divide(lattice.choose(bent, 10**6), base, halves)[1])), 0)
+        _, divided, limited = quad.divide(lattice, base, bent, 10**6)
+        self.assertEqual(len(crossed_quads(divided)), 0)
+        self.assertGreater(len(divided.quads), 1.2 * len(base.quads))
+        self.assertFalse(limited)
 
     def test_the_limit_holds_and_the_worst_go_first(self):
         error = np.where(self.centers[:, 2] == 2, 1 + self.centers[:, 0], 0)

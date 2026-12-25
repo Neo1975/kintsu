@@ -89,9 +89,22 @@ class Grid:
                 owners.setdefault(side(a, b), []).append(index)
         return np.array([pair for pair in owners.values() if len(pair) == 2])
 
-    def choose(self, error: np.ndarray, limit: int) -> np.ndarray:
-        """Facce da dividere: quelle con error maggiore di zero, dalla peggiore, finché i quad non superano limit."""
+    def keep_whole(self, whole: np.ndarray) -> np.ndarray:
+        """Aggiunge a whole le facce più piccole lì accanto: dividerle obbligherebbe a dividere anche quelle."""
+        pairs, whole = self.neighbours(), whole.copy()
+        first, second = np.concatenate([pairs, pairs[:, ::-1]]).T
+        while len(smaller := second[whole[first] & ~whole[second] & (self.level[first] < self.level[second])]):
+            whole[smaller] = True
+        return whole
+
+    def choose(self, error: np.ndarray, limit: int, whole: np.ndarray | None = None) -> np.ndarray:
+        """Facce da dividere: quelle con error maggiore di zero, dalla peggiore, finché i quad non superano limit.
+
+        whole: le facce da non toccare, come le dà keep_whole.
+        """
         pairs, count = self.neighbours(), len(self.faces)
+        whole = np.zeros(count, dtype=bool) if whole is None else whole
+        error = np.where(whole, 0, error)
         first, second = np.concatenate([pairs, pairs[:, ::-1]]).T
         corners, ring = np.array([len(face) for face in self.faces]), np.array([len(ring) for ring in self.rings()])
         order = np.argsort(-error, kind="stable")[: np.count_nonzero(error > 0)]
@@ -99,6 +112,7 @@ class Grid:
             chosen = np.zeros(count, dtype=bool)
             chosen[order] = True
             chosen |= np.bincount(first, weights=chosen[second], minlength=count) >= SURROUNDED_SIDES
+            chosen &= ~whole
             # Due facce vicine differiscono al massimo di una divisione.
             while len(larger := first[~chosen[first] & chosen[second] & (self.level[first] < self.level[second])]):
                 chosen[larger] = True
@@ -109,15 +123,17 @@ class Grid:
             order = order[: int(KEPT * len(order))]
         return np.zeros(count, dtype=bool)
 
-    def divide(self, chosen: np.ndarray, base: QuadMesh, halves: dict) -> tuple["Grid", QuadMesh]:
+    def divide(self, chosen: np.ndarray, base: QuadMesh, halves: dict) -> tuple["Grid", QuadMesh, np.ndarray]:
         """Divide le facce scelte. base e halves: i quad di questo reticolo, già adagiati sul modello.
 
-        Restituisce il nuovo reticolo e i suoi quad. La superficie resta quella di base, così se non si
-        incrociava non si incrocia nemmeno la nuova.
+        Restituisce il nuovo reticolo, i suoi quad e la faccia di prima da cui viene ognuno. La superficie
+        resta quella di base, tranne nelle facce scelte che avevano un vertice a metà di un lato: lì cambia
+        la diagonale dei quad.
         """
-        faces, level, centers, middles = [], [], [], dict(self.middles)
+        faces, level, centers, parents, middles = [], [], [], [], dict(self.middles)
         for index, face in enumerate(self.faces):
             center = len(self.vertices) + index
+            parents += [index] * (len(face) if chosen[index] else 1)
             if not chosen[index]:
                 faces.append(face)
                 level.append(self.level[index])
@@ -131,6 +147,6 @@ class Grid:
         # Le metà dei lati rimasti interi c'erano già; quelle dei lati nuovi stanno a metà davvero.
         added = [base.vertices[halves[key]] if key in halves else (base.vertices[key[0]] + base.vertices[key[1]]) / 2 for key in grid.to_quads()[2]]
         grid = grid.compact()
-        smaller = grid.to_quads()[0]
+        smaller, owner, _ = grid.to_quads()
         smaller.vertices[len(grid.vertices) :] = np.concatenate([centers, added])
-        return grid, smaller
+        return grid, smaller, np.array(parents)[owner]

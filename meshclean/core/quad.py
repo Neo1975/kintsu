@@ -287,6 +287,29 @@ def make_start(mesh: trimesh.Trimesh, target: Target, quads: int, limit: int, sh
     return best[1:]
 
 
+def divide(grid: Grid, base: QuadMesh, bent: np.ndarray, limit: int) -> tuple[Grid, QuadMesh, bool]:
+    """Divide le facce con bent maggiore di zero, tranne quelle che così si incrocerebbero con una parete vicina.
+
+    Restituisce anche se il limite ha lasciato intere delle altre facce. Se non divide nulla, il reticolo è lo stesso.
+    """
+    _, _, halves = grid.to_quads()
+    hanging = np.array([len(ring) > len(face) for ring, face in zip(grid.rings(), grid.faces)])
+    whole = np.zeros(len(grid.faces), dtype=bool)
+    while True:
+        chosen = grid.choose(bent, limit, whole)
+        limited = bool((bent[~chosen & ~whole] > 0).any())
+        if not chosen.any():
+            return grid, base, limited
+        finer, divided, parent = grid.divide(chosen, base, halves)
+        divided, changed = divided.rounded(), chosen & hanging
+        crossed = crossed_quads(divided, np.flatnonzero(changed[parent])) if changed.any() else []
+        knotted = np.zeros(len(whole), dtype=bool)
+        knotted[parent[crossed]] = True
+        if not (knotted & changed).any():
+            return finer, divided, limited
+        whole = grid.keep_whole(whole | (knotted & changed))
+
+
 def refine(grid: Grid, base: QuadMesh, target: Target, limit: int, show) -> tuple[QuadMesh, bool]:
     """Adatta la base al modello e la infittisce dove le normali si scostano, senza superare limit quad.
 
@@ -299,15 +322,15 @@ def refine(grid: Grid, base: QuadMesh, target: Target, limit: int, show) -> tupl
         show({"quads": len(base.quads), "bent_ratio": float((angle > MAX_ANGLE).mean())})
         if step == DIVISIONS:
             break
-        _, owner, halves = grid.to_quads()
+        _, owner, _ = grid.to_quads()
         face, size = owner[quad], len(grid.faces)
         points, bent = np.bincount(face, minlength=size), np.bincount(face[angle > MAX_ANGLE], minlength=size)
         bent[bent < np.maximum(MIN_BENT_POINTS, MAX_BENT_SHARE * points)] = 0
-        chosen = grid.choose(bent, limit)
-        limited |= bool((bent[~chosen] > 0).any())
-        if not chosen.any():
+        before = grid
+        grid, base, short = divide(grid, base, bent, limit)
+        limited |= short
+        if grid is before:
             break
-        grid, base = grid.divide(chosen, base, halves)
     return base, limited
 
 
@@ -326,7 +349,6 @@ def quad_remesh(mesh: trimesh.Trimesh, target: Target, quads: int | None = None,
         limit = quads or MAX_QUADS
         grid, base, info = make_start(mesh, target, min(START_QUADS, limit // 2), limit // 2, show)
         base, info["limited"] = refine(grid, base, target, limit, show)
-    base = base.rounded()
     return base, {**info, **check(base, target)}
 
 

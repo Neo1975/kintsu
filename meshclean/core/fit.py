@@ -163,6 +163,7 @@ def untie(base: QuadMesh, target: Target, links: Links, crossed: np.ndarray | No
 
     crossed: i quad incrociati, se si sanno già.
     """
+    base = base.rounded()
     vertices = base.vertices.copy()
     crossed = crossed_quads(base) if crossed is None else crossed
     best = len(crossed), base.vertices
@@ -179,9 +180,10 @@ def untie(base: QuadMesh, target: Target, links: Links, crossed: np.ndarray | No
         good = (facing * QuadMesh(vertices, base.quads).normals()[moving]).sum(axis=1) > UNTIE_COSINE
         back = UNTIE_BACK * (1 - turn / UNTIE_ROUNDS)
         vertices[np.flatnonzero(moving)[good]] += back * (places[good] - vertices[moving][good])
-        crossed = crossed_quads(QuadMesh(vertices, base.quads), np.flatnonzero(moving[base.quads].any(axis=1)))
+        now = QuadMesh(vertices, base.quads).rounded()
+        crossed = crossed_quads(now, np.flatnonzero(moving[base.quads].any(axis=1)))
         if len(crossed) < best[0]:
-            best = len(crossed), vertices.copy()
+            best = len(crossed), now.vertices
     return QuadMesh(best[1], base.quads)
 
 
@@ -208,4 +210,4 @@ def sharpen(base: QuadMesh, target: Target) -> QuadMesh:
 
 def dress(base: QuadMesh, target: Target) -> QuadMesh:
     """La base con ogni quad diviso in quattro e il dettaglio del modello: quello che in Blender fa «Shrinkwrap»."""
-    return sharpen(follow(subdivide(base), target, 1), target).rounded()
+    return sharpen(follow(subdivide(base), target, 1), target)
