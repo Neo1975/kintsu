@@ -46,6 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--even-quads", action="store_true", help="quad tutti della stessa grandezza, invece che più fitti dove c'è dettaglio")
     parser.add_argument("--up", choices=["y", "z"], help="asse verso l'alto nel file (predefinito: y per GLB e OBJ, z per STL e PLY)")
     parser.add_argument("--hole-limit", type=positive_mm, default=HOLE_LIMIT_MM, metavar="MM", help=f"i fori passanti fino a questo diametro sono difetti (predefinito {HOLE_LIMIT_MM:g})")
+    parser.add_argument("--gap", type=positive_mm, metavar="MM", help="dove due superfici si toccano a tratti, le unisce se il vuoto è più stretto di così e le separa se è più largo (predefinito: 0,3 a resina, 0,5 a filamento)")
+    parser.add_argument("--no-seams", action="store_true", help="lascia come sono le superfici che si toccano a tratti")
     parser.add_argument("--voxel", type=positive_mm, metavar="MM", help=f"esegue comunque il voxel remesh, con questo lato. Senza, si usa solo se serve, a {DEFAULT_VOXEL_MM}")
     amount = parser.add_mutually_exclusive_group()
     amount.add_argument("--quality", choices=list(TOLERANCE_MM["resin"]), default="standard", help="bozza, standard o dettagliato: quanto può scostarsi la superficie quando si riducono le facce (predefinito: standard)")
@@ -70,6 +72,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--quads e --even-quads servono solo con --target sculpt, e senza --no-decimate")
     if args.flatten_limit and not args.flatten:
         parser.error("--flatten-limit serve solo insieme a --flatten")
+    if args.gap and args.no_seams:
+        parser.error("--gap non serve con --no-seams")
     try:
         if args.input.is_dir():
             open_review(args.input, rebuild)
@@ -81,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
                 quality=args.quality, tolerance=args.tolerance, faces=args.faces or (SCULPT_FACES if sculpt else None), decimate=not args.no_decimate,
                 flatten=args.flatten, flatten_limit=args.flatten_limit or DEFAULT_FLATTEN_MM, min_thickness=args.min_thickness,
                 format=args.format or "stl", target=args.target, size_given=args.size is not None, quads=args.quads,
-                even_quads=args.even_quads,
+                even_quads=args.even_quads, seams=not args.no_seams, gap=args.gap,
             )
             if folder := process(settings):
                 open_review(folder, rebuild)

@@ -36,6 +36,8 @@ SLIDE_LOOPS = 2
 SLIDE_STEPS = 4
 # Quanto può cambiare la larghezza di un foro noto, misurata di nuovo nello stesso punto.
 SAME_HOLE_RATIO = 1.3
+# Quanto può spostarsi il centro di un foro noto, in diametri, se per il resto è rimasto simile.
+SAME_PLACE_RATIO = 0.5
 # Distanza dalla superficie per la prova di allacciamento, come frazione della diagonale.
 PUSH = 1e-9
 PAIRS_PER_BLOCK = 4_000_000
@@ -527,6 +529,8 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int, known:
         holes.append({**describe(points), "loop_mm": length, "loop": points, "loop_index": loop, "loop_normals": surface.normals[loop]})
         if known:
             holes[-1]["known"] = known_as.get(name)
+    if known:
+        match_by_place(holes, known)
     holes.sort(key=lambda hole: hole["diameter_mm"])
     # Quanto serve a trace_holes per riconoscere questi fori in una versione rielaborata.
     frame = {
@@ -535,6 +539,27 @@ def measure_holes(vertices: np.ndarray, faces: np.ndarray, expected: int, known:
         "face_component": surface.component[surface.faces[:, 0]].astype(np.int32),
     }
     return {"located": len(holes), "reliable": len(combinations) == expected, "holes": holes, "frame": frame}
+
+
+def match_by_place(holes: list[dict], known: list[dict]) -> None:
+    """Abbina ai fori noti rimasti quelli misurati quasi nello stesso posto e con un diametro simile.
+
+    Un foro molto aperto può non avere superficie vicino al centro: recognize non saprebbe da dove partire.
+    """
+    taken, pairs = {hole["known"] for hole in holes}, []
+    for index, old in enumerate(known):
+        for place, hole in enumerate(holes):
+            if index in taken or hole["known"] is not None:
+                continue
+            size = max(old["diameter_mm"], 1e-9)
+            away = np.linalg.norm(np.subtract(hole["center_mm"], old["center_mm"])) / size
+            change = abs(np.log(max(hole["diameter_mm"], 1e-9) / size))
+            if away <= SAME_PLACE_RATIO and change <= np.log(SAME_HOLE_RATIO):
+                pairs.append((away + change, index, place))
+    for _, index, place in sorted(pairs):
+        if index not in taken and holes[place]["known"] is None:
+            holes[place]["known"] = index
+            taken.add(index)
 
 
 def recognize(surface: Surface, pool: dict, accepts, known: list[dict]) -> dict[int, int]:

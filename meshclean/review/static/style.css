@@ -10,6 +10,7 @@
   --close: light-dark(#c42b1c, #ff8272);
   --keep: light-dark(#0b7a55, #4fd0a0);
   --new: light-dark(#8a3fc0, #cf9bf5);
+  --seam: light-dark(#a85b00, #f0a94b);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -49,11 +50,14 @@ h2 { font-size: 13px; font-weight: 600; margin: 0; padding: 14px 16px 6px; color
 .row .go.plain { grid-template-columns: 1fr; }
 .row small { color: var(--quiet); font-size: 12px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--kind); align-self: center; }
-.close { --kind: var(--close); } .keep { --kind: var(--keep); } .new { --kind: var(--new); }
+.close { --kind: var(--close); } .keep { --kind: var(--keep); } .new { --kind: var(--new); } .seam { --kind: var(--seam); }
 .choice { display: flex; flex: none; }
 .choice button { padding: 3px 8px; font-size: 12px; border-radius: 0; }
 .choice button:first-child { border-radius: 5px 0 0 5px; }
 .choice button:last-child { border-radius: 0 5px 5px 0; margin-left: -1px; }
 .choice button[aria-pressed="true"] { background: var(--kind); border-color: var(--kind); color: light-dark(#fff, #14181c); }
+.seam .dot { background: none; border: 2px solid var(--kind); }
+.row select { flex: none; font: inherit; font-size: 12px; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 3px 4px; }
+.row select.chosen { background: var(--pick); border-color: var(--accent); }
 .tag { flex: none; font-size: 12px; color: var(--kind); }
 @media (max-width: 800px) { body { grid-template: minmax(0, 1fr) minmax(0, 1fr) / 1fr; } aside { border-left: 0; } }

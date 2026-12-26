@@ -1,6 +1,7 @@
 """Le fasi dalla diagnosi ai file per la stampa o la scultura, con rapporto e pagina."""
 
 import copy
+import importlib.util
 import json
 import platform
 import time
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from meshclean.core import decimate, diagnose, export, fill, flatten, io, quad, repair, report, thickness, voxel
+from meshclean.core import decimate, diagnose, export, fill, flatten, io, quad, repair, report, seam, thickness, voxel
 from meshclean.core.deviation import Reference, build_tree
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.fit import Target, dress
@@ -18,7 +19,7 @@ from meshclean.core.quadmesh import QuadMesh
 from meshclean.core.topology import cross_products
 from meshclean.review import data
 
-from .show import base_warnings, diagnosis_warnings, hole_warnings, show_base, show_base_step, show_closeness, show_diagnosis, show_flattening, show_holes, show_thickness, show_topology
+from .show import base_warnings, diagnosis_warnings, hole_warnings, point, show_base, show_base_step, show_closeness, show_diagnosis, show_flattening, show_holes, show_seam, show_thickness, show_topology
 
 # 4 volte la tolleranza "resina, standard" (0,05 mm) delle specifiche.
 DEFAULT_VOXEL_MM = 0.2
@@ -26,6 +27,8 @@ DEFAULT_VOXEL_MM = 0.2
 MAX_TRIANGLES = 10_000_000
 # Spessore minimo stampabile in mm: punti di partenza, da tarare sulla stampante.
 MIN_THICKNESS_MM = {"resin": 0.6, "filament": 1.0}
+# Vuoto minimo tra due superfici in mm: dove si toccano a tratti, sotto questo si uniscono e sopra si separano. Da tarare.
+MIN_GAP_MM = {"resin": 0.3, "filament": 0.5}
 # Scostamento ammesso in mm: punti di partenza, da tarare sulla stampa.
 TOLERANCE_MM = {
     "resin": {"draft": 0.10, "standard": 0.05, "detailed": 0.02},
@@ -73,6 +76,8 @@ class Settings:
     size_given: bool = True
     quads: int | None = None
     even_quads: bool = False
+    seams: bool = True  # corregge le superfici che si toccano a tratti
+    gap: float | None = None
 
     @property
     def sculpt(self) -> bool:
@@ -81,6 +86,10 @@ class Settings:
     @property
     def thickness_mm(self) -> float:
         return self.min_thickness or MIN_THICKNESS_MM[self.process]
+
+    @property
+    def gap_mm(self) -> float:
+        return self.gap or MIN_GAP_MM[self.process]
 
     @property
     def stem(self) -> str:
@@ -109,6 +118,7 @@ class Session:
                 "tolerance_mm": settings.tolerance_mm, "faces": settings.faces, "decimate": settings.decimate, "quads": settings.quads,
                 "even_quads": settings.even_quads,
                 "flatten": settings.flatten, "flatten_limit_mm": settings.flatten_limit, "min_thickness_mm": settings.thickness_mm,
+                "seams": settings.seams, "min_gap_mm": settings.gap_mm,
             },
             "warnings": self.warnings,
             "times_s": self.times,
@@ -131,7 +141,10 @@ class Session:
 
 
 def inspect(settings: Settings, session: Session) -> tuple:
-    """Legge, normalizza, scioglie gli incroci e fa la diagnosi. Restituisce mesh e diagnosi."""
+    """Legge, normalizza, scioglie gli incroci e fa la diagnosi.
+
+    Restituisce mesh, diagnosi e zone in cui due superfici si toccano a tratti, None se non ce ne sono.
+    """
     path = Path(settings.input)
     raw = session.timed("lettura", io.load, path)
     mesh, cleaning = session.timed("normalizzazione", io.normalize, raw, settings.size, settings.up)
@@ -156,19 +169,93 @@ def inspect(settings: Settings, session: Session) -> tuple:
         if not few:  # solo i vertici strozzati: per il resto serve il voxel
             before["untangled"]["spots_failed"] = bad
     choices = settings.path("choices.json")
-    known = data.load_choices(choices, settings.size)
+    known, known_zones = data.load_choices(choices, settings.size)
     before.update(session.timed("fori passanti", diagnose.through_holes, mesh, before, settings.hole_limit, known))
     applied = data.mark_choices(before["through_hole_list"])
+    seams = find_contacts(settings, session, mesh) if settings.seams and before["through_holes"] is not None else None
+    zones = seams.zones if seams else []
+    before["seams"] = {"gap_mm": settings.gap_mm, "zones": zones}
+    applied_zones = data.mark_zone_choices(zones, known_zones) if settings.seams else len(known_zones)
     diagnose.set_verdict(before)
     session.report.update(normalization=cleaning, diagnosis=before)
     show_diagnosis(before, cleaning)
-    if applied:
-        print(f"\nRiprese {applied} scelte da {choices}")
+    if applied + applied_zones:
+        print(f"\nRiprese {applied + applied_zones} scelte da {choices}")
     if applied < len(known):
         session.warn(f"{len(known) - applied} scelte salvate non corrispondono a nessun foro di questo modello.")
+    if applied_zones < len(known_zones):
+        session.warn(f"{len(known_zones) - applied_zones} scelte salvate non corrispondono a nessuna zona in cui due superfici si toccano a tratti.")
     for warning in diagnosis_warnings(before):
         session.warn(warning)
-    return mesh, before
+    return mesh, before, seams
+
+
+def find_contacts(settings: Settings, session: Session, mesh) -> seam.Seams | None:
+    """Zone da correggere in cui due superfici si toccano a tratti. None se non ce ne sono."""
+    if importlib.util.find_spec("manifold3d") is None:
+        session.warn("manca il pacchetto manifold3d: le superfici che si toccano a tratti restano come sono. Il README spiega come aggiornare l'ambiente.")
+        return None
+    from meshclean.core import seam_fix
+
+    print("\nCerco le superfici che si toccano a tratti...", flush=True)
+    seams = session.timed("superfici a contatto", seam.find_seams, mesh, settings.gap_mm)
+    try:
+        return seams and session.timed("zone da correggere", seam_fix.with_flaws, mesh, seams)
+    except seam_fix.ManifoldError as exc:
+        session.warn(f"le superfici che si toccano a tratti restano come sono: {exc}.")
+        return None
+
+
+def fix_contacts(settings: Settings, session: Session, mesh, before: dict, seams: seam.Seams) -> tuple:
+    """Unisce o separa le superfici che si toccano a tratti. Restituisce la mesh e i suoi controlli, con i fori misurati di nuovo."""
+    from meshclean.core import seam_fix
+
+    print("\nCorreggo le superfici che si toccano a tratti...", flush=True)
+    holes = before["through_hole_list"]
+    kept = [hole for hole in holes if hole.get("chosen") and not hole["defect"]]
+    try:
+        result, found = session.timed("unione e separazione", seam_fix.fix_seams, mesh, seams, kept, show_seam)
+    except seam_fix.ManifoldError as exc:
+        session.warn(f"le superfici che si toccano a tratti restano come sono: {exc}.")
+        return mesh, before
+    zones = [{**zone, **outcome} for zone, outcome in zip(seams.zones, found)]
+    session.report["seams"] = summary = {"zones": zones, "zones_fixed": sum(zone["done"] for zone in zones)}
+    if not summary["zones_fixed"]:
+        print("  nessuna zona da cambiare")
+        return mesh, before
+    after = session.timed("controllo delle zone", diagnose.inspect, result, None)
+    if len(after["crossed_faces"]) + len(after["flat_faces"]) and after["through_holes"] is not None:
+        result, summary["untangled"] = session.timed("incroci delle zone", repair.untangle, result, after["crossed_faces"], after["flat_faces"])
+        after = session.timed("secondo controllo delle zone", diagnose.inspect, result, None)
+    if after["through_holes"] is None or after["self_intersecting_faces"] > max(before["self_intersecting_faces"], MAX_CROSSED_RATIO * after["triangles"]):
+        session.warn("la correzione delle superfici che si toccano a tratti ha creato altri difetti: restano come sono.")
+        summary["discarded"] = True
+        return mesh, before
+    known = [{key: hole[key] for key in ("center_mm", "diameter_mm", "defect")} for hole in holes]
+    after.update(session.timed("fori dopo le zone", diagnose.through_holes, result, after, settings.hole_limit, known))
+    same = set()
+    for hole in after["through_hole_list"]:
+        if (index := hole.pop("known", None)) is not None:
+            same.add(index)
+            if holes[index].get("chosen"):
+                hole["chosen"] = True
+    # Un foro largo sparito era tra due superfici che si toccavano a tratti: di solito è giusto, ma va guardato.
+    gone = [hole for index, hole in enumerate(holes) if index not in same and not hole["defect"]]
+    summary.update(
+        holes_before=before["through_holes"], holes_after=after["through_holes"], components_before=before["components"], components_after=after["components"],
+        wide_holes_gone=[{key: hole[key] for key in ("diameter_mm", "center_mm", "axis")} for hole in gone],
+    )
+    after["fixed_seams"] = zones
+    print(f"  zone corrette {summary['zones_fixed']} su {len(zones)}: i fori passanti passano da {before['through_holes']} a {after['through_holes']}")
+    if gone:
+        listed = ", ".join(point(hole["center_mm"]) for hole in sorted(gone, key=lambda hole: -hole["diameter_mm"])[:3])
+        session.warn(
+            f"{len(gone)} fori più larghi di {settings.hole_limit:g} mm non ci sono più, perché stavano tra superfici che si toccano a tratti. "
+            f"I più larghi erano in {listed}. Se ne vuoi tenere uno, scegli «Tieni» nella pagina di revisione."
+        )
+    if after["components"] > before["components"]:
+        session.warn(f"dopo la correzione delle superfici i pezzi separati passano da {before['components']} a {after['components']}.")
+    return result, after
 
 
 def close_chosen(mesh, before: dict, limit_mm: float) -> tuple:
@@ -261,7 +348,7 @@ def remesh(settings: Settings, session: Session, mesh, before: dict, source, ori
     after.update(session.timed("fori del risultato", diagnose.through_holes, result, after, settings.hole_limit))
     session.timed("confronto dei fori", diagnose.mark_new_holes, source, original, after, size)
     session.report["voxel"] = metrics
-    after["closed_holes"] = before.get("closed_holes", [])
+    after.update({key: before.get(key, []) for key in ("closed_holes", "fixed_seams")})
     show_topology("Risultato", after)
     print(f"  granelli rimossi       {metrics['specks_removed']}")
     show_holes(after)
@@ -405,11 +492,15 @@ class Built:
     base: object = None  # la base a quad per la scultura
 
 
-def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
+def build(settings: Settings, session: Session, mesh, before: dict, seams: seam.Seams | None) -> Built:
     """Dalla diagnosi ai file per la stampa o la scultura."""
     result, after, flattened = mesh, before, None
+    if seams:
+        result, after = fix_contacts(settings, session, mesh, before, seams)
     if before["through_holes"] is not None:
-        result, after = fix_holes(settings, session, mesh, before)
+        zones = after.get("fixed_seams", [])
+        result, after = fix_holes(settings, session, result, after)
+        after["fixed_seams"] = zones
     reasons = voxel_reasons(after)
     remade = bool(settings.voxel or reasons)
     repaired = result if remade else None
@@ -422,7 +513,7 @@ def build(settings: Settings, session: Session, mesh, before: dict) -> Built:
     if settings.flatten:
         result, after, flattened = smooth(settings, session, result, after)
     dense = result
-    changed = remade or flattened or session.report.get("repair", {}).get("holes_closed")
+    changed = remade or flattened or session.report.get("repair", {}).get("holes_closed") or after.get("fixed_seams")
     after = check_thickness(settings, session, dense, after, bool(changed))
     if settings.decimate:
         reference = session.timed("riferimento", Reference, dense)
@@ -485,7 +576,10 @@ def save_result(settings: Settings, session: Session, scene: dict, before: dict,
     if built.base:
         views.append(session.timed("pagina, base a quad", data.save_base, folder, built.base, session.report["quads"]))
     scene["views"] = views
-    scene["applied"] = [bool(hole["defect"]) for hole in before["through_hole_list"]]
+    zones = before["seams"]["zones"]
+    # Un foro che l'utente vuole tenere conta anche per le zone attorno: la pagina deve accorgersi che la scelta è nuova.
+    scene["applied"] = ["kept" if zones and hole.get("chosen") and not hole["defect"] else bool(hole["defect"]) for hole in before["through_hole_list"]]
+    scene["applied_zones"] = [zone["choice"] for zone in zones]
     data.save_scene(folder, scene)
 
 
@@ -498,7 +592,7 @@ def save_report(settings: Settings, session: Session) -> None:
 def process(settings: Settings) -> Path | None:
     """Esecuzione completa. Restituisce la cartella della pagina di revisione, se richiesta."""
     session = Session(settings)
-    mesh, before = inspect(settings, session)
+    mesh, before, seams = inspect(settings, session)
     folder = settings.path("review") if settings.review else None
     try:
         if folder:
@@ -509,8 +603,9 @@ def process(settings: Settings) -> Path | None:
                      "views": views, "applied": None}
             data.save_scene(folder, scene)
             data.save_job(folder, asdict(settings), session.report, before["hole_frame"])
+            data.save_seams(folder, seams)
         if not settings.diagnose_only:
-            built = build(settings, session, mesh, before)
+            built = build(settings, session, mesh, before, seams)
             if folder:
                 save_result(settings, session, scene, before, built)
     except MeshcleanError as exc:
@@ -533,11 +628,12 @@ def rebuild(folder: Path) -> None:
     mesh, holes = data.load_view(folder, scene["views"][0])
     session = Session(settings)
     before = copy.deepcopy(original["diagnosis"])
-    before.update(through_hole_list=holes, hole_frame=frame)
+    zones = scene["views"][0].get("zones", [])
+    before.update(through_hole_list=holes, hole_frame=frame, seams={"gap_mm": settings.gap_mm, "zones": zones})
     diagnose.set_verdict(before)
     session.report.update(normalization=original["normalization"], diagnosis=before)
     try:
-        save_result(settings, session, scene, before, build(settings, session, mesh, before))
+        save_result(settings, session, scene, before, build(settings, session, mesh, before, data.load_seams(folder, zones)))
     except MeshcleanError as exc:
         session.report["error"] = str(exc)
         raise

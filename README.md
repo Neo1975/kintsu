@@ -2,7 +2,7 @@
 
 Pulizia di mesh generate con IA per la stampa 3D e la scultura.
 
-**Stato: fase M6.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza, segnala le zone troppo sottili e scrive un STL o un 3MF in mm e un rapporto JSON. Per la scultura prepara invece il modello pulito a piena risoluzione e una base a quad, in OBJ. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra i fori sul modello e raccoglie le scelte.
+**Stato: fase M6.** Legge la mesh, la pulisce, ne fa la diagnosi, chiude i buchi della superficie, scioglie gli incroci, unisce o separa le superfici che si toccano a tratti, chiude i fori passanti scelti, su richiesta spiana le ondulazioni leggere, riduce le facce entro una tolleranza, segnala le zone troppo sottili e scrive un STL o un 3MF in mm e un rapporto JSON. Per la scultura prepara invece il modello pulito a piena risoluzione e una base a quad, in OBJ. Ricorre al voxel remesh solo se la mesh riparata ha ancora difetti gravi. Una pagina nel browser mostra fori e zone dubbie sul modello e raccoglie le scelte.
 Non sceglie ancora da solo il lato del voxel.
 
 ## Installazione su Windows 11
@@ -36,7 +36,7 @@ Non sceglie ancora da solo il lato del voxel.
 Se avevi già l'ambiente di una fase precedente, dopo aver aggiornato i file bastano le librerie nuove:
 
 ```bat
-python -m pip install libigl==2.6.3 pillow==13.0.0 fast-simplification==0.2.0 pyinstantmeshes==1.0.0
+python -m pip install libigl==2.6.3 pillow==13.0.0 fast-simplification==0.2.0 manifold3d==4.0.0 pyinstantmeshes==1.0.0
 ```
 
 Su Mac Intel e Linux: [Miniforge](https://github.com/conda-forge/miniforge) per il proprio sistema, poi i passi 4-6 da terminale.
@@ -69,7 +69,7 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--target` | `print` (predefinito) o `sculpt`: vedi [Scultura](#scultura) |
 | `--diagnose` | solo diagnosi e rapporto |
 | `--review` | alla fine apre la pagina di revisione nel browser |
-| `--process` | `resin` (predefinito) o `filament`: spessore minimo segnalato, 0,6 o 1,0 mm |
+| `--process` | `resin` (predefinito) o `filament`: spessore minimo segnalato, 0,6 o 1,0 mm, e vuoto minimo tra due superfici, 0,3 o 0,5 mm |
 | `--min-thickness` | lo spessore minimo in mm, al posto di `--process` |
 | `--quality` | `draft`, `standard` (predefinito) o `detailed`: quanto può scostarsi la superficie quando si riducono le facce |
 | `--tolerance` | lo scostamento ammesso in mm, al posto di `--quality` |
@@ -80,6 +80,8 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--flatten` | `planes` spiana le zone piane, `all` toglie le ondulazioni anche da quelle curve. Senza, la superficie non viene spianata |
 | `--flatten-limit` | spostamento massimo della spianatura in mm. Predefinito 0,2 |
 | `--hole-limit` | i fori passanti fino a questo diametro in mm sono difetti. Predefinito 1 |
+| `--gap` | vuoto minimo tra due superfici in mm, al posto di `--process`: vedi [Superfici che si toccano a tratti](#superfici-che-si-toccano-a-tratti) |
+| `--no-seams` | lascia come sono le superfici che si toccano a tratti |
 | `--format` | `stl` (predefinito) o `3mf`. Il 3MF pesa circa un terzo e contiene l'unità di misura, quindi lo slicer non deve indovinare la scala |
 | `--up` | asse verso l'alto nel file, `y` o `z`. Predefinito: `y` per GLB, glTF e OBJ, `z` per STL e PLY |
 | `--voxel` | esegue comunque il voxel remesh, con questo lato in mm. Senza, si usa solo se serve: a 0,2 mm, ingrandito da solo se servirebbero più di 10 milioni di triangoli |
@@ -93,13 +95,14 @@ Con `--diagnose` si apre prima di riparare: scegli i fori e poi premi «Ripara»
 - **Doppio clic sul modello**: mostra il dettaglio e le coordinate di quel punto.
 - **Sezione** taglia il materiale davanti al punto scelto; il cursore sposta il taglio. Si attiva da sola se il foro è coperto. In arancione si vede l'interno del materiale.
 - **Chiudi / Tieni**: i fori fino alla soglia partono da «Chiudi», gli altri da «Tieni». Un secondo clic sulla tua scelta la annulla.
+- **Superfici che si toccano a tratti**: ogni zona ha un numero e un cerchietto sul modello. Prima ci sono quelle da guardare. Per ognuna si può scegliere «Automatica», «Lascia così», «Unisci» o «Separa».
 - **Ripara con queste scelte** rifà la riparazione e il file da stampare, senza ripetere la diagnosi.
-- **Dopo la riparazione** mostra il risultato e l'elenco dei fori chiusi: un clic porta sul punto riparato. Se è servito il voxel remesh la vista si chiama **Dopo il voxel**: distingue i fori già presenti nell'originale da quelli creati dal voxel remesh.
+- **Dopo la riparazione** mostra il risultato, l'elenco dei fori chiusi e quello delle zone corrette: un clic porta sul punto riparato. Se è servito il voxel remesh la vista si chiama **Dopo il voxel**: distingue i fori già presenti nell'originale da quelli creati dal voxel remesh.
 - **Spianatura**, solo con `--flatten`: mostra di quanto si è spostata la superficie. Rosso è materiale aggiunto, blu materiale tolto. Elenca anche le zone quasi piane lasciate com'erano.
 - **Spessori**, solo se c'è qualche parete sotto il minimo: colora le zone sottili, dal giallo (manca poco) al rosso scuro (quasi nulla), e le elenca dalla più ampia. Un clic ci porta la vista.
 - **Ho finito** chiude la revisione. Anche `Ctrl+C` nel prompt va bene: ogni scelta è già salvata.
 
-Le scelte stanno in `out\drago_choices.json` e valgono anche per le esecuzioni successive, pure con un `--size` diverso. Un foro si riconosce dal tunnel in cui sta, anche se il suo punto più stretto viene misurato altrove.
+Le scelte stanno in `out\drago_choices.json` e valgono anche per le esecuzioni successive, pure con un `--size` diverso. Un foro si riconosce dal tunnel in cui sta, anche se il suo punto più stretto viene misurato altrove. Una zona si riconosce dalla posizione: nel file c'è solo se la scelta non è quella automatica, con `keep` (lascia così), `join` (unisci) o `split` (separa).
 
 La pagina legge i dati da `out\drago_review`, che può pesare qualche centinaio di MB e si può cancellare. Finché c'è, la pagina si riapre subito, senza rifare la diagnosi:
 
@@ -120,6 +123,21 @@ Tutto resta sul computer: la pagina è servita da un indirizzo locale e non usa 
 - Se una riparazione creerebbe un nuovo difetto, il punto resta com'era e viene segnalato: per questo da solo non fa partire il voxel remesh.
 
 Il voxel remesh parte da solo se la superficie resta aperta anche dopo la chiusura dei buchi, ha spigoli non-manifold o gusci senza un dentro e un fuori, oppure se resta incrociato più dello 0,01% delle facce.
+
+## Superfici che si toccano a tratti
+
+Nelle mesh fatte con l'IA due superfici accostate, per esempio una cinghia sul corpo, in certi punti si toccano e in altri no. Restano forellini e attacchi che nessuno ha voluto. Prima di chiudere i fori il programma cerca queste zone e in ognuna traccia un confine solo: di qua le superfici sono unite, di là separate.
+
+- **Unisce** dove il vuoto è più stretto del minimo stampabile (`--gap`): riempie la fessura in profondità e, quando può, lascia visibile il solco in superficie.
+- **Separa** dove il vuoto è più largo: toglie gli attacchi isolati, e lì accanto allarga la fessura fino al minimo.
+- Prova più soluzioni e tiene quella che lascia meno fori e pezzi staccati. Se nessuna migliora, la zona resta com'è.
+- **Non taglia troppo da solo.** Se per separare due superfici dovesse togliere più del 10% di ciò che le tiene insieme, come in una treccia attaccata ai capelli in pochi punti, può solo riempire. La zona è segnata «da guardare» e decidi tu.
+- «Da guardare» sono anche le zone in cui la scelta cambierebbe con un vuoto minimo un po' diverso. Vengono corrette lo stesso, ma conviene controllarle.
+- Un foro per cui hai scelto «Tieni» non viene toccato, e nemmeno la fessura in cui passa.
+- Fessure e fori con le pareti regolari non sono zone da correggere, anche se sono stretti.
+- Fuori da queste zone la superficie resta identica. Si tolgono solo le bollicine chiuse nel materiale, che da fuori non si vedono.
+
+Se così sparisce un foro più largo di `--hole-limit`, il programma lo segnala con la posizione. Su un modello da 500 mila facce la ricerca e la correzione richiedono qualche minuto.
 
 ## Spianatura
 
@@ -227,11 +245,13 @@ La mesh è «chiusa e sana» se non ha buchi, spigoli non-manifold, facce incroc
 
 - `conda` non riconosciuto: stai usando PowerShell o il Prompt normale invece di Miniforge Prompt.
 - `ModuleNotFoundError: openvdb`: manca `conda activate meshclean`.
-- `ModuleNotFoundError: igl` o `fast_simplification`, oppure l'avviso «manca il pacchetto pyinstantmeshes»: mancano le librerie delle fasi successive alla prima, vedi sopra.
+- `ModuleNotFoundError: igl` o `fast_simplification`, oppure l'avviso «manca il pacchetto» `manifold3d` o `pyinstantmeshes`: mancano le librerie delle fasi successive alla prima, vedi sopra.
 - Per ricominciare da capo: `conda env remove -n meshclean`, poi di nuovo il passo 4.
 
 ## Componenti di altri
 
 La pagina di revisione include [three.js](https://threejs.org) 0.188.0, licenza MIT, in `meshclean/review/static/vendor`.
+
+La correzione delle superfici che si toccano a tratti usa [Manifold](https://github.com/elalish/manifold), licenza Apache 2.0. Si installa con l'ambiente e non è incluso nel progetto.
 
 La base a quad usa [Instant Meshes](https://github.com/wjakob/instant-meshes) attraverso [pyinstantmeshes](https://github.com/greenbrettmichael/pyinstantmeshes), entrambi con licenza BSD. Si installa con l'ambiente e non è incluso nel progetto.

@@ -3,6 +3,7 @@
 import numpy as np
 import openvdb as vdb
 import trimesh
+from scipy.ndimage import gaussian_filter
 
 
 def from_distance(function, low, high, voxel):
@@ -58,3 +59,22 @@ def moebius_strip(steps=40):
     high = np.where(j < steps, j + steps, 0)
     faces = np.concatenate([np.column_stack([i, low, high]), np.column_stack([i, high, i + steps])])
     return trimesh.Trimesh(np.concatenate(rows), faces, process=False)
+
+
+def touching_blocks(angle=1.5, gap=0.2, noise=0.15, seed=7, voxel=0.1):
+    """Due lastre accostate lungo x, con la parete ondulata: la seconda è inclinata di angle gradi.
+
+    Per y = 0 distano in media gap mm, poi si allontanano: in mezzo si toccano a tratti.
+    """
+    random, slope = np.random.default_rng(seed), np.tan(np.radians(angle))
+
+    def distance(x, y, z):
+        wave = gaussian_filter(random.normal(size=x.shape[1:]), 0.5 / voxel)
+        space = gap + slope * y + noise * wave / wave.std()
+        x, y, z = x + 0.031, y + 0.017, z + 0.023  # pareti esattamente sulla griglia darebbero vertici doppi
+        outside = np.maximum(np.maximum(-y, y - 10), abs(z) - 4)
+        first = np.maximum(outside, np.maximum(x, -2 - x))
+        second = np.maximum(outside, np.maximum(space - x, x - 2 - gap - slope * y))
+        return np.minimum(first, second)
+
+    return from_distance(distance, [-2, 0, -4], [3, 10, 4], voxel)

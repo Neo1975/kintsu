@@ -5,6 +5,8 @@ MAX_SHOWN_BENT = 5
 MAX_SHOWN_FILLED = 5
 MAX_SHOWN_THIN = 5
 MAX_SHOWN_SHEETS = 3
+MAX_SHOWN_SEAMS = 10
+CHOICE_NAMES = {"keep": "lasciare com'è", "join": "unire", "split": "separare"}
 # Un buco è ampio se il suo tappo supera questa quota della superficie.
 MIN_WIDE_CAP = 1e-3
 # Parte di modello che la base a quad può non raggiungere senza un avviso.
@@ -66,6 +68,36 @@ def show_thickness(thickness: dict) -> None:
         print(f"    {zone['area_mm2']:6.1f} mm2 in {point(zone['center_mm'])}: spessore da {zone['thickness_mm']:.2f} mm")
 
 
+def seam_note(zone: dict) -> str:
+    """Che cosa va guardato in una zona, o che cosa ha scelto l'utente."""
+    if zone["choice"] != "auto":
+        return f"scelto da te: {CHOICE_NAMES[zone['choice']]}"
+    if zone["held"]:
+        return f"da guardare: per separarle si taglierebbero {zone['split_mm2']:.1f} mm2 di attacchi, il programma non lo fa da solo"
+    return "" if zone["sure"] else "da guardare"
+
+
+def show_seams(info: dict) -> None:
+    """Le zone in cui due superfici si toccano a tratti."""
+    if not (zones := info["zones"]):
+        return
+    print(f"\nSuperfici che si toccano a tratti: {'1 zona' if len(zones) == 1 else f'{len(zones)} zone'}, con un vuoto minimo di {info['gap_mm']:g} mm")
+    print("  zona   mm2  fori attorno  posizione (mm)")
+    for zone in zones[:MAX_SHOWN_SEAMS]:
+        print(f"  {zone['number']:4}  {zone['area_mm2']:4.0f}  {zone['holes']:12}  {point(zone['center_mm'])}  {seam_note(zone)}".rstrip())
+    if len(zones) > MAX_SHOWN_SEAMS:
+        print(f"  ... altre {len(zones) - MAX_SHOWN_SEAMS} più piccole, nel rapporto")
+
+
+def show_seam(number: int, result: dict) -> None:
+    """Com'è andata la correzione di una zona."""
+    if result["done"]:
+        about = f"fori {result['holes_before']} -> {result['holes_after']}, aggiunti {result['added_mm3']:.2f} mm3, tolti {result['removed_mm3']:.2f}"
+    else:
+        about = f"non riuscita: {result['error']}" if result.get("error") else "resta com'è"
+    print(f"  zona {number:3}  {about}", flush=True)
+
+
 def show_diagnosis(info: dict, cleaning: dict) -> None:
     show_topology("Originale", info)
     print(f"  cavità interne         {info['cavities']}")
@@ -81,6 +113,7 @@ def show_diagnosis(info: dict, cleaning: dict) -> None:
         for hole in opened["filled"][:MAX_SHOWN_FILLED]:
             print(f"    perimetro {hole['perimeter_mm']:.2f} mm in {point(hole['center_mm'])}")
     show_holes(info)
+    show_seams(info["seams"])
     print("\nPulizia iniziale")
     print(f"  vertici saldati        {cleaning['vertices_before_weld']} -> {cleaning['vertices_after_weld']}")
     print(f"  facce eliminate        {cleaning['collapsed_faces_removed']} collassate, {cleaning['duplicate_faces_removed']} doppie")

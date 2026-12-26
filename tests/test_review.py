@@ -72,10 +72,10 @@ class ChoicesTest(unittest.TestCase):
         holes = inspect(mesh)["through_hole_list"]
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "c.json"
-            self.assertEqual(data.load_choices(path, 30), [])
+            self.assertEqual(data.load_choices(path, 30), ([], []))
             wanted = [{**hole, "defect": not hole["defect"], "chosen": True} for hole in holes]
             data.save_choices(path, 60, [{**hole, "center_mm": [2 * x for x in hole["center_mm"]], "diameter_mm": 2 * hole["diameter_mm"]} for hole in wanted])
-            info = inspect(mesh, data.load_choices(path, 30))
+            info = inspect(mesh, data.load_choices(path, 30)[0])
             self.assertEqual(data.mark_choices(info["through_hole_list"]), 2)
             self.assertEqual([hole["defect"] for hole in info["through_hole_list"]], [False, True])
             info.update(non_orientable_shells=0, self_intersecting_faces=0, inner_shells=0)

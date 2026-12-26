@@ -6,7 +6,7 @@ from pathlib import Path
 
 def for_json(value):
     """Copia adatta al rapporto: i vettori degli anelli sono migliaia di punti e restano fuori."""
-    skipped = {"loop", "loop_index", "crossed_faces", "inner_faces", "flat_faces", "loop_normals", "loop_walls", "hole_frame"}
+    skipped = {"loop", "loop_index", "crossed_faces", "inner_faces", "flat_faces", "loop_normals", "loop_walls", "hole_frame", "fixed_seams"}
     if isinstance(value, dict):
         return {key: for_json(item) for key, item in value.items() if key not in skipped}
     if isinstance(value, list):

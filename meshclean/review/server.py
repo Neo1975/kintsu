@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 from meshclean.core.errors import MeshcleanError
+from meshclean.core.seam import CHOICES
 
 from .data import Detail, save_choices, write_json
 
@@ -69,9 +70,25 @@ class ReviewServer(ThreadingHTTPServer):
             hole = holes[index]
             hole["chosen"] = defect is not None
             hole["defect"] = hole["small"] if defect is None else bool(defect)
-            save_choices(self.folder.parent / self.scene["choices"], self.scene["size_mm"], holes)
-            write_json(self.folder / "scene.json", self.scene)
+            self.save_choices()
             return {"defect": hole["defect"], "chosen": hole["chosen"]}
+
+    def choose_zone(self, index: int, choice: str) -> dict:
+        """Registra che cosa fare in una zona in cui due superfici si toccano a tratti."""
+        with self.lock:
+            if self.work["state"] == "working":
+                raise ValueError("riparazione in corso")
+            zones = self.scene["views"][0].get("zones", [])
+            if index not in range(len(zones)) or choice not in CHOICES:
+                raise ValueError("zona o scelta inesistente")
+            zones[index]["choice"] = choice
+            self.save_choices()
+            return {"choice": choice}
+
+    def save_choices(self) -> None:
+        original = self.scene["views"][0]
+        save_choices(self.folder.parent / self.scene["choices"], self.scene["size_mm"], original["holes"], original.get("zones", []))
+        write_json(self.folder / "scene.json", self.scene)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -132,6 +149,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 10_000)) or b"{}")
+            if self.path == "/choose" and "zone" in body:
+                return self.reply_json(self.server.choose_zone(body["zone"], body["choice"]))
             if self.path == "/choose":
                 return self.reply_json(self.server.choose(body["hole"], body["defect"]))
         except (KeyError, TypeError, ValueError):

@@ -49,7 +49,7 @@ const markers = new THREE.Group(), loops = new THREE.Group();
 scene.add(markers, loops);
 
 let data, view, lightMesh, patchMesh, wires;
-let selected = null;      // { kind: "hole" | "closed" | "spots" | "bent" | "thin" | "point", index, center, radius }
+let selected = null;      // { kind: "hole" | "closed" | "zones" | "fixed" | "spots" | "bent" | "thin" | "point", index, center, radius }
 let request = 0;          // per scartare le risposte arrivate tardi
 let flight = null;
 let size = 1;
@@ -244,11 +244,12 @@ const selectHole = (index) => {
   const hole = view.holes[index];
   return select("hole", index, hole.center_mm, hole.diameter_mm / 2, hole.axis);
 };
-const OUTWARD = { spots: true, bent: true, thin: true };  // axis è già il verso esterno
+const OUTWARD = { spots: true, bent: true, thin: true, zones: true, fixed: true };  // axis è già il verso esterno
 const selectSpot = (key, index) => {
   const spot = view[key][index];
-  return select(key, index, spot.center_mm, spot.radius_mm, spot.axis, spot.wall_mm);
+  return select(key, index, spot.center_mm, Math.min(spot.radius_mm, key === "zones" ? MAX_ZONE_REACH : Infinity), spot.axis, spot.wall_mm);
 };
+const MAX_ZONE_REACH = 6;  // mm: una zona lunga si guarda da vicino attorno al suo centro
 
 // --- elenco e segni ----------------------------------------------------------------------
 
@@ -282,6 +283,22 @@ function holeRow(hole, index) {
   return row;
 }
 
+const CHOICES = { auto: "Automatica", keep: "Lascia così", join: "Unisci", split: "Separa" };
+const toCheck = (zone) => zone.choice === "auto" && !zone.sure;
+const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function zoneRow(zone, index) {
+  const about = count(zone.holes, "foro attorno", "fori attorno");
+  const go = element("button", { type: "button", className: "go", onclick: () => selectSpot("zones", index) },
+    element("span", { className: "dot" }), element("strong", { textContent: `Zona ${zone.number}` }), element("small", { textContent: about }));
+  const options = Object.entries(CHOICES).map(([value, textContent]) => element("option", { value, textContent, selected: value === zone.choice }));
+  const choice = element("select", { className: zone.choice === "auto" ? "" : "chosen", onchange: (event) => chooseZone(index, event.target.value) }, ...options);
+  choice.setAttribute("aria-label", `Che cosa fare nella zona ${zone.number}`);
+  const row = element("div", { className: "row seam" }, go, choice);
+  row.dataset.key = `zones${index}`;
+  return row;
+}
+
 function draw() {
   const list = $("list"), scroll = list.scrollTop;
   list.replaceChildren();
@@ -290,6 +307,12 @@ function draw() {
   for (const [title, small] of groups) {
     const rows = view.holes.map((hole, index) => [hole, index]).filter(([hole]) => hole.small === small);
     if (rows.length) list.append(element("h2", { textContent: `${title}: ${rows.length}` }), ...rows.map(([hole, index]) => holeRow(hole, index)));
+  }
+  // Le cartelle delle versioni precedenti non hanno le zone.
+  const zones = (view.zones ?? []).map((zone, index) => [zone, index]);
+  for (const [title, wanted] of [["Superfici che si toccano a tratti, da guardare", true], ["Superfici che si toccano a tratti", false]]) {
+    const rows = zones.filter(([zone]) => toCheck(zone) === wanted);
+    if (rows.length) list.append(element("h2", { textContent: `${title}: ${rows.length}` }), ...rows.map(([zone, index]) => zoneRow(zone, index)));
   }
   if (view.closed.length) {
     list.append(element("h2", { textContent: `Chiusi: ${view.closed.length}` }));
@@ -300,7 +323,7 @@ function draw() {
       list.append(row);
     });
   }
-  const extra = [["spots", view.flattening ? "Da guardare" : "Altri punti da guardare"], ["bent", "Quasi piane, lasciate com'erano"], ["thin", "Zone sottili, dalla più ampia"]];
+  const extra = [["fixed", "Superfici corrette dove si toccavano a tratti"], ["spots", view.flattening ? "Da guardare" : "Altri punti da guardare"], ["bent", "Quasi piane, lasciate com'erano"], ["thin", "Zone sottili, dalla più ampia"]];
   for (const [key, title] of extra) {
     if (!view[key]?.length) continue;
     list.append(element("h2", { textContent: title }));
@@ -352,6 +375,10 @@ function aboutHoles() {
     if (counted("close")) parts.push(`, ${counted("close")} che non si riescono a chiudere`);
     parts.push(". Per cambiare le scelte torna all'originale.");
   }
+  if (view.zones?.length) {
+    const wanted = view.zones.filter(toCheck).length;
+    parts.push(`In ${count(view.zones.length, "zona", "zone")} due superfici si toccano a tratti: il programma unisce dove sono quasi a contatto e separa dove si allontanano${wanted ? `, ${wanted} da guardare` : ""}.`);
+  }
   if (view.unmeasured) parts.push(`${view.unmeasured} non sono stati misurati e mancano dall'elenco.`);
   if (!view.reliable) parts.push("L'elenco può contenere errori: in qualche punto la superficie si sfiora o attraversa sé stessa.");
   return parts.join(" ").replaceAll(" ,", ",").replaceAll(" .", ".");
@@ -367,16 +394,23 @@ function drawFocus() {
     const hole = view.holes[selected.index];
     text.unshift(`Diametro ${mm(hole.diameter_mm)} mm, larghezza ${mm(hole.width_mm)} mm`);
   }
+  if (selected.kind === "zones") {
+    const zone = view.zones[selected.index];
+    text.unshift(`Zona ${zone.number}: ${count(zone.holes, "foro attorno", "fori attorno")}, superfici vicine per ${mm(zone.area_mm2)} mm²`);
+    if (zone.held && zone.choice === "auto") text.push(`Per separarle si taglierebbero ${mm(zone.split_mm2)} mm² di attacchi: il programma non lo fa da solo`);
+  }
   box.replaceChildren(...text.map((line) => element("div", { textContent: line })));
 }
 
-const disc = (() => {
+const [disc, ring] = [true, false].map((full) => {
   const canvas = element("canvas", { width: 64, height: 64 }), pen = canvas.getContext("2d");
   pen.arc(32, 32, 22, 0, 7);
   pen.fillStyle = pen.strokeStyle = "#fff";
-  pen.fill();
+  pen.lineWidth = 9;
+  if (full) pen.fill();
+  else pen.stroke();
   return new THREE.CanvasTexture(canvas);
-})();
+});
 
 function clear(group) {
   for (const child of [...group.children]) {
@@ -389,14 +423,18 @@ function clear(group) {
 function drawMarks() {
   clear(markers);
   clear(loops);
-  const colors = { close: colorOf("close"), keep: colorOf("keep"), new: colorOf("new") };
-  view.holes.forEach((hole, index) => {
-    const color = colors[kindOf(hole)];
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: disc, color, depthTest: false, sizeAttenuation: false, transparent: true }));
-    sprite.position.set(...hole.center_mm);
-    sprite.userData.index = index;
+  const colors = { close: colorOf("close"), keep: colorOf("keep"), new: colorOf("new"), seam: colorOf("seam") };
+  const mark = (map, color, center, pick) => {
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map, color, depthTest: false, sizeAttenuation: false, transparent: true }));
+    sprite.position.set(...center);
+    sprite.userData.pick = pick;
     sprite.renderOrder = 2;
     markers.add(sprite);
+  };
+  view.zones?.forEach((zone, index) => mark(ring, colors.seam, zone.center_mm, () => selectSpot("zones", index)));
+  view.holes.forEach((hole, index) => {
+    const color = colors[kindOf(hole)];
+    mark(disc, color, hole.center_mm, () => selectHole(index));
     // Gli anelli si vedono solo da vicino: bastano quelli attorno al punto scelto.
     if (!selected || Math.hypot(...hole.center_mm.map((x, i) => x - selected.center[i])) > selected.radius + hole.diameter_mm / 2) return;
     if (hole.loop_mm < 1e-4) return;
@@ -427,15 +465,32 @@ async function choose(index, defect) {
   }
 }
 
+async function chooseZone(index, choice) {
+  const zone = view.zones[index];
+  try {
+    if (working) return;
+    const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ zone: index, choice }) };
+    Object.assign(zone, await (await fetchOk("/choose", options)).json());
+    showSaved();
+  } catch {
+    lost();
+  } finally {
+    draw();  // rimette nell'elenco la scelta davvero salvata
+  }
+}
+
 let working = false;
 function showSaved() {
-  const holes = data.views[0].holes;
-  const due = !data.applied || holes.some((hole, index) => hole.defect !== data.applied[index]);
+  const { holes, zones = [] } = data.views[0];
+  // Un foro da tenere per scelta dell'utente conta anche per le zone attorno.
+  const state = (hole) => (zones.length && hole.chosen && !hole.defect ? "kept" : hole.defect);
+  const due = !data.applied || holes.some((hole, index) => state(hole) !== data.applied[index])
+    || zones.some((zone, index) => zone.choice !== data.applied_zones?.[index]);
   $("apply").disabled = working || !due;
   $("apply").classList.toggle("due", due && !working);
   $("apply").textContent = working ? "Riparazione in corso…" : due ? "Ripara con queste scelte" : "File aggiornato";
-  const count = holes.filter((hole) => hole.chosen).length;
-  $("saved").textContent = count ? `${count === 1 ? "1 scelta tua salvata" : `${count} scelte tue salvate`}.` : "Nessuna modifica alle scelte automatiche.";
+  const mine = holes.filter((hole) => hole.chosen).length + zones.filter((zone) => zone.choice !== "auto").length;
+  $("saved").textContent = mine ? `${count(mine, "scelta tua salvata", "scelte tue salvate")}.` : "Nessuna modifica alle scelte automatiche.";
 }
 
 function showViews() {
@@ -545,9 +600,9 @@ renderer.domElement.addEventListener("click", (event) => {
     if (!marker.visible) continue;
     const seen = marker.position.clone().project(camera);
     const distance = Math.hypot((seen.x + 1) / 2 * box.width - x, (1 - seen.y) / 2 * box.height - y);
-    if (seen.z < 1 && distance < 12 && (!best || distance < best.distance)) best = { distance, index: marker.userData.index };
+    if (seen.z < 1 && distance < 12 && (!best || distance < best.distance)) best = { distance, pick: marker.userData.pick };
   }
-  if (best) selectHole(best.index);
+  best?.pick();
 });
 renderer.domElement.addEventListener("dblclick", (event) => {
   if (!lightMesh) return;
@@ -593,7 +648,7 @@ function frame(now) {
 
 try {
   data = await (await fetchOk("/scene")).json();
-  document.title = `Fori di ${data.model}`;
+  document.title = `Revisione di ${data.model}`;
   $("model").textContent = data.model;
   showViews();
   showSaved();

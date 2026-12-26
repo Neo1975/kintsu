@@ -10,6 +10,7 @@ from meshclean.core.diagnose import MAX_LISTED
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.io import drop_duplicates
 from meshclean.core.report import for_json
+from meshclean.core.seam import CHOICES, Seams
 from meshclean.core.topology import compact, cross_products, vertex_sum
 
 # Triangoli del modello alleggerito: abbastanza per orientarsi, pochi per qualunque scheda video.
@@ -18,6 +19,9 @@ LIGHT_TRIANGLES = 600_000
 PATCH_TRIANGLES = 1_500_000
 # Di una zona sottile lunga, per esempio un cordone, si guarda da vicino solo questo raggio in mm.
 MAX_THIN_REACH_MM = 3
+# Lo stesso per una zona in cui due superfici si toccano a tratti.
+MAX_ZONE_REACH_MM = 6
+SEAM_PARTS = ("cells", "points", "normals", "gap", "solid", "core", "zone", "options")
 
 
 def pack(vertices: np.ndarray, normals: np.ndarray, faces: np.ndarray, shift: np.ndarray | None = None) -> bytes:
@@ -110,6 +114,21 @@ def spots(info: dict) -> list[dict]:
     return found
 
 
+def fixed_zones(results: list[dict]) -> list[dict]:
+    """Le zone corrette, per la vista del risultato."""
+    return [
+        {"label": f"Zona {zone['number']}: {fixed_about(zone)}", "center_mm": zone["center_mm"], "axis": zone["axis"], "radius_mm": min(zone["radius_mm"], MAX_ZONE_REACH_MM)}
+        for zone in results if zone["done"]
+    ]
+
+
+def fixed_about(zone: dict) -> str:
+    before, after = zone["holes_before"], zone["holes_after"]
+    parts = [f"fori da {before} a {after}"] if before != after else []
+    parts += [f"{comma(zone[key], 1)} mm³ {text}" for key, text in (("added_mm3", "riempiti"), ("removed_mm3", "tolti")) if zone[key] >= 0.05]
+    return ", ".join(parts) or "ritocchi minimi"
+
+
 def save_geometry(folder: Path, name: str, vertices: np.ndarray, faces: np.ndarray, shift: np.ndarray | None = None) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     np.save(folder / f"{name}_vertices.npy", vertices.astype(np.float32))
@@ -130,6 +149,7 @@ def save_view(folder: Path, name: str, title: str, mesh: trimesh.Trimesh, info: 
         "through_holes": info["through_holes"], "unmeasured": info["unmeasured_through_holes"],
         "reliable": info["through_holes_reliable"], "limit_mm": info["through_hole_limit_mm"],
         "holes": holes, "closed": info.get("closed_holes", []), "spots": spots(info),
+        "zones": for_json(info.get("seams", {"zones": []})["zones"]), "fixed": fixed_zones(info.get("fixed_seams", [])),
     }
 
 
@@ -208,24 +228,46 @@ def load_job(folder: Path) -> tuple[dict, dict, dict | None]:
     return job["settings"], job["report"], frame
 
 
-def save_choices(path: Path, size_mm: float, holes: list[dict]) -> None:
-    """Salva solo le scelte fatte dall'utente: le altre seguono la soglia."""
+def save_seams(folder: Path, seams: Seams | None) -> None:
+    """Le zone in cui due superfici si toccano a tratti. Descrizioni e scelte stanno nella vista dell'originale."""
+    path = folder / "seams.npz"
+    path.unlink(missing_ok=True)
+    if seams:
+        np.savez(path, gap_mm=seams.gap_mm, **{name: getattr(seams, name) for name in SEAM_PARTS})
+
+
+def load_seams(folder: Path, zones: list[dict]) -> Seams | None:
+    path = folder / "seams.npz"
+    if not path.is_file():
+        return None
+    with np.load(path) as parts:
+        return Seams(gap_mm=float(parts["gap_mm"]), zones=zones, **{name: parts[name] for name in SEAM_PARTS})
+
+
+def save_choices(path: Path, size_mm: float, holes: list[dict], zones: list[dict] = ()) -> None:
+    """Salva solo le scelte fatte dall'utente: le altre seguono la soglia, o restano automatiche."""
     keys = ("center_mm", "diameter_mm", "defect")
     chosen = [{key: hole[key] for key in keys} for hole in holes if hole.get("chosen")]
-    write_json(path, {"size_mm": size_mm, "holes": chosen})
+    keys = ("center_mm", "radius_mm", "choice")
+    write_json(path, {"size_mm": size_mm, "holes": chosen, "zones": [{key: zone[key] for key in keys} for zone in zones if zone["choice"] != "auto"]})
 
 
-def load_choices(path: Path, size_mm: float) -> list[dict]:
-    """Le scelte salvate, riportate alla dimensione attuale del modello."""
+def load_choices(path: Path, size_mm: float) -> tuple[list[dict], list[dict]]:
+    """Le scelte salvate su fori e zone, riportate alla dimensione attuale del modello."""
     if not path.is_file():
-        return []
+        return [], []
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
         scale = size_mm / saved["size_mm"]
-        return [
+        holes = [
             {"center_mm": [scale * x for x in hole["center_mm"]], "diameter_mm": scale * hole["diameter_mm"], "defect": bool(hole["defect"])}
             for hole in saved["holes"]
         ]
+        zones = [
+            {"center_mm": [scale * x for x in zone["center_mm"]], "radius_mm": scale * zone["radius_mm"], "choice": CHOICES[CHOICES.index(zone["choice"])]}
+            for zone in saved.get("zones", [])  # manca nei file delle versioni precedenti
+        ]
+        return holes, zones
     except (ValueError, KeyError, TypeError) as exc:
         raise MeshcleanError(f"{path} è danneggiato. Cancellalo per ripartire dalle scelte automatiche.") from exc
 
@@ -237,3 +279,16 @@ def mark_choices(holes: list[dict]) -> int:
         hole["chosen"] = True
     return len(chosen)
 
+
+def mark_zone_choices(zones: list[dict], known: list[dict]) -> int:
+    """Riporta le scelte salvate sulle zone di adesso, ognuna su quella più vicina. Restituisce quante ne ritrova."""
+    pairs = sorted(
+        (np.linalg.norm(np.subtract(zone["center_mm"], old["center_mm"])), index, place)
+        for index, old in enumerate(known) for place, zone in enumerate(zones)
+    )
+    found = {}
+    for away, index, place in pairs:
+        if index not in found and place not in found.values() and away <= max(known[index]["radius_mm"], zones[place]["radius_mm"]):
+            found[index] = place
+            zones[place]["choice"] = known[index]["choice"]
+    return len(found)
