@@ -70,6 +70,7 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--diagnose` | solo diagnosi e rapporto |
 | `--review` | alla fine apre la pagina di revisione nel browser |
 | `--pictures` | salva le immagini delle zone e dei fori da controllare: vedi [Immagini da controllare](#immagini-da-controllare) |
+| `--choose` | solo con una cartella `_review`: scrive le scelte con i numeri delle immagini e rifà la riparazione. Zone: `zone5=join`, `split`, `keep` o `auto`. Fori: `hole36=keep`, `close` o `auto` |
 | `--process` | `resin` (predefinito) o `filament`: spessore minimo segnalato, 0,6 o 1,0 mm, e vuoto minimo tra due superfici, 0,3 o 0,5 mm |
 | `--min-thickness` | lo spessore minimo in mm, al posto di `--process` |
 | `--quality` | `draft`, `standard` (predefinito) o `detailed`: quanto può scostarsi la superficie quando si riducono le facce |
@@ -122,10 +123,36 @@ python -m meshclean out\drago_review --pictures
 ```
 
 - **`zone_01.png`** e simili, una per ogni zona da guardare tra le [superfici che si toccano a tratti](#superfici-che-si-toccano-a-tratti), più quelle su cui hai fatto una scelta. Mostra dove si trova la zona, com'era e com'è da vicino, e la stessa sezione prima e dopo. Rosso è materiale aggiunto, blu materiale tolto; un alone tenue viene di solito dalla riduzione delle facce.
-- **`holes_01.png`** e simili: i fori passanti del modello originale, dodici per immagine, dal più piccolo. L'anello è rosso se il foro viene chiuso, blu se viene tenuto, giallo se era da tenere ma è sparito con la correzione di una zona: se era voluto, segnalo con «Tieni» nella pagina. I forellini spariti con le zone non ci sono. Le immagini di fori sono al massimo dieci.
+- **`holes_01.png`** e simili: i fori passanti del modello originale, dodici per immagine, dal più piccolo. Nell'angolo di ogni riquadro un punto rosso dice dove si trova il foro. L'anello è rosso se il foro viene chiuso, blu se viene tenuto, giallo se era da tenere ma è sparito con la correzione di una zona: se era voluto, segnalo con «Tieni» nella pagina. I forellini spariti con le zone non ci sono. Le immagini di fori sono al massimo dieci.
 - **`pictures.json`** elenca zone e fori con numero, misure, posizione, scelta attuale e nome dell'immagine.
 
 Dove un particolare è coperto, la vista taglia ciò che sta davanti: in arancione si vede l'interno del materiale. Le immagini non cambiano né il modello né le scelte. A ogni esecuzione sostituiscono quelle precedenti.
+
+Per cambiare una scelta senza aprire la pagina usa i numeri delle immagini. `join` unisce, `split` separa, `keep` lascia la zona com'era o tiene il foro, `close` lo chiude, `auto` torna alla scelta del programma:
+
+```bat
+python -m meshclean out\drago_review --choose zone5=join hole36=keep --pictures
+```
+
+Le scelte finiscono in `out\drago_choices.json`, lo stesso file della pagina. Un foro da tenere protegge tutto il vuoto in cui passa: se sta in una zona da unire, la ferma. In quel caso il programma lo dice.
+
+## Con Claude Code
+
+Il progetto contiene una skill per [Claude Code](https://code.claude.com/docs): Claude lancia il programma, guarda le immagini, sceglie che cosa unire, separare o tenere e controlla il risultato. Non tocca mai la geometria: scrive solo le scelte, che puoi rileggere e cambiare. Il programma funziona anche senza.
+
+Da **Miniforge Prompt**, nella cartella del progetto:
+
+```bat
+conda activate meshclean
+```
+
+```bat
+claude
+```
+
+Poi chiedi con parole tue, per esempio «pulisci `C:\percorso\drago.glb`, 180 mm, resina: i fori delle corna sono voluti». Conviene dire subito la dimensione, lo scopo e i fori voluti che conosci.
+
+**Le immagini del modello vengono inviate ad Anthropic.** Per un modello riservato usa la pagina di revisione, che resta sul tuo computer.
 
 ## Riparazione
 
@@ -228,6 +255,7 @@ Se la base non viene bene, seleziona la copia leggera e in «Object Data», «Re
 | Voce | Significato |
 | --- | --- |
 | buchi | anelli di bordo dell'originale. Zero vuol dire mesh chiusa. Le altre voci, volume e fori passanti compresi, sono misurate dopo averli chiusi |
+| componenti | pezzi che non si toccano. Se il file da stampare ne ha più di uno, un avviso dice dove sono: in stampa si separano |
 | spigoli non-manifold | spigoli con più di due facce |
 | vertici strozzati | due punte di superficie che si toccano in un solo vertice. Non rendono la mesh «da riparare» |
 | fori passanti | come il buco di una ciambella, contati uno per uno. Fino a 1 mm di diametro sono difetti, quelli più larghi possono essere voluti |

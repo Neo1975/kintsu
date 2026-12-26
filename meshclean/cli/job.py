@@ -18,7 +18,7 @@ from meshclean.core.quadmesh import QuadMesh
 from meshclean.core.topology import cross_products
 from meshclean.review import data
 
-from .show import base_warnings, diagnosis_warnings, hole_warnings, point, show_base, show_base_step, show_closeness, show_diagnosis, show_flattening, show_holes, show_seam, show_thickness, show_topology
+from .show import base_warnings, diagnosis_warnings, hole_warnings, pieces_warning, point, show_base, show_base_step, show_closeness, show_diagnosis, show_flattening, show_holes, show_seam, show_thickness, show_topology
 
 # 4 volte la tolleranza "resina, standard" (0,05 mm) delle specifiche.
 DEFAULT_VOXEL_MM = 0.2
@@ -530,6 +530,8 @@ def build(settings: Settings, session: Session, mesh, before: dict, seams: seam.
             session.warn(f"restano {after['self_intersecting_faces']} facce incrociate: {advice}.")
         for warning in hole_warnings(after):
             session.warn(warning)
+    if not settings.sculpt and (warning := pieces_warning(after)):
+        session.warn(warning)
     session.report["result"] = after
     base = detailed = None
     if settings.sculpt:

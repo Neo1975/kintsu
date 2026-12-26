@@ -75,6 +75,9 @@ class Edit:
         free = ~kept_nodes(seams, mine, kept)
         filled, gap = seams.solid[mine], seams.gap[mine]
         self.gap_mm, self.cell, self.options = gap_mm, CELL * gap_mm, []
+        # Quanta parte della correzione preferita resta ferma per non chiudere un foro da tenere.
+        wanted = options[0] != filled if options else np.zeros(len(mine), dtype=bool)
+        self.blocked = float((wanted & ~free).sum() / max(wanted.sum(), 1))
         tries = [(joined, False) for joined in options]
         if zone["choice"] == "auto" and not zone["held"]:
             # L'ultima alternativa allarga al vuoto minimo tutta la parte separata: toglie anche i contatti più piccoli dei nodi.
@@ -331,6 +334,7 @@ def fix_seams(mesh: trimesh.Trimesh, seams: Seams, kept: list[dict] = (), show=N
         result = fix_zone(edit, solid, piece, before, found, place, values, zone["choice"] != "auto") if found else {"done": False}
         for group, part in zip(solids, result.pop("solids", ())):
             group += [part] if part else []
+        result["blocked"] = edit.blocked
         results.append(result)
         if show:
             show(len(results), result)

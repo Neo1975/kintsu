@@ -9,6 +9,9 @@ MAX_SHOWN_FILLED = 5
 MAX_SHOWN_THIN = 5
 MAX_SHOWN_SHEETS = 3
 MAX_SHOWN_SEAMS = 10
+MAX_SHOWN_PIECES = 3
+# Parte di una zona ferma attorno ai fori da tenere che merita di essere detta.
+MIN_BLOCKED = 0.05
 CHOICE_NAMES = {"keep": "lasciare com'è", "join": "unire", "split": "separare"}
 # Un buco è ampio se il suo tappo supera questa quota della superficie.
 MIN_WIDE_CAP = 1e-3
@@ -110,6 +113,8 @@ def show_seam(number: int, result: dict) -> None:
         about = f"fori {result['holes_before']} -> {result['holes_after']}, aggiunti {result['added_mm3']:.2f} mm3, tolti {result['removed_mm3']:.2f}"
     else:
         about = f"non riuscita: {result['error']}" if result.get("error") else "resta com'è"
+    if result["blocked"] > MIN_BLOCKED:
+        about += f", ferma per il {result['blocked']:.0%} attorno ai fori da tenere"
     print(f"  zona {number:3}  {about}", flush=True)
 
 
@@ -209,6 +214,19 @@ def base_warnings(info: dict) -> list[str]:
             f"sono parti più sottili dei quad.{more}"
         )
     return warnings
+
+
+def pieces_warning(info: dict) -> str | None:
+    """Avverte se il risultato è fatto di pezzi staccati, che in stampa si separano."""
+    # Il voxel remesh riempie le cavità, quindi dopo non si contano.
+    pieces = info["components"] - info.get("cavities", 0) - info.get("inner_shells", 0)
+    if pieces < 2:
+        return None
+    text = f"il risultato è fatto di {pieces} pezzi staccati, che in stampa si separano."
+    if pieces == info["components"]:  # altrimenti nell'elenco ci sarebbero anche le cavità
+        others = [f"uno lungo {max(piece['size_mm']):.0f} mm attorno a {point(piece['center_mm'])}" for piece in info["largest_components"][1 : 1 + MAX_SHOWN_PIECES]]
+        text += f" Oltre al più grande: {'; '.join(others)}{'; e altri' if pieces > 1 + MAX_SHOWN_PIECES else ''}."
+    return text + " Se devono essere attaccati, vanno uniti nel modello."
 
 
 def hole_warnings(info: dict) -> list[str]:

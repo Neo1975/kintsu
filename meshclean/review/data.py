@@ -265,6 +265,39 @@ def save_choices(path: Path, size_mm: float, holes: list[dict], zones: list[dict
     write_json(path, {"size_mm": size_mm, "holes": chosen, "zones": [{key: zone[key] for key in keys} for zone in zones if zone["choice"] != "auto"]})
 
 
+def choose_hole(hole: dict, defect: bool | None) -> None:
+    """Registra se un foro è un difetto. None torna alla scelta automatica."""
+    hole["chosen"] = defect is not None
+    hole["defect"] = hole["small"] if defect is None else bool(defect)
+
+
+def choose_by_number(folder: Path, choices: list[tuple[str, int, str]]) -> None:
+    """Salva le scelte indicate con i numeri delle immagini: ("zone", 13, "split") o ("hole", 37, "keep")."""
+    if not (folder / "scene.json").is_file():
+        raise MeshcleanError(f"{folder} non contiene una revisione leggibile. Rifalla con --pictures.")
+    scene = load_scene(folder)
+    original = scene["views"][0]
+    places = {"zone": {zone["number"]: zone for zone in original.get("zones", [])}, "hole": dict(enumerate(original["holes"], 1))}
+    # Prima si controllano tutte, così un numero sbagliato non lascia le scelte a metà.
+    for kind, number, _ in choices:
+        if number not in places[kind]:
+            name = {"zone": "la zona", "hole": "il foro"}[kind]
+            raise MeshcleanError(f"{name} {number} non c'è: in {folder} i numeri arrivano a {max(places[kind], default=0)}.")
+    for kind, number, choice in choices:
+        if kind == "zone":
+            places[kind][number]["choice"] = choice
+        else:
+            choose_hole(places[kind][number], {"auto": None, "keep": False, "close": True}[choice])
+    save_scene_choices(folder, scene)
+
+
+def save_scene_choices(folder: Path, scene: dict) -> None:
+    """Salva le scelte della scena, sia nel loro file sia nella cartella di revisione."""
+    original = scene["views"][0]
+    save_choices(folder.parent / scene["choices"], scene["size_mm"], original["holes"], original.get("zones", []))
+    save_scene(folder, scene)
+
+
 def load_choices(path: Path, size_mm: float) -> tuple[list[dict], list[dict]]:
     """Le scelte salvate su fori e zone, riportate alla dimensione attuale del modello."""
     if not path.is_file():

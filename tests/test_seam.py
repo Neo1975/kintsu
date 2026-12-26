@@ -99,6 +99,13 @@ class FixTest(unittest.TestCase):
         holes = diagnose.through_holes(result, after, 1.0, known)["through_hole_list"]
         self.assertIn(0, [hole["known"] for hole in holes])
 
+    def test_a_hole_to_keep_stops_the_join(self):
+        info = {**self.before, **diagnose.through_holes(self.mesh, self.before, 1.0)}
+        (_, _, free), (_, after, stopped) = self.fix("join"), self.fix("join", info["through_hole_list"][-1:])
+        self.assertEqual(free[0]["blocked"], 0)
+        self.assertGreater(stopped[0]["blocked"], 0.5)
+        self.assertGreater(after["through_holes"], 0)
+
     def test_split_detaches_blocks_that_only_touch(self):
         self.assertEqual(self.before["components"], 1)
         after = self.fix("split")[1]

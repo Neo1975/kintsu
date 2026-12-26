@@ -2,12 +2,15 @@
 
 import argparse
 import math
+import re
 import sys
 from pathlib import Path
 
 from meshclean.core import io
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.quad import MAX_QUADS
+from meshclean.core.seam import CHOICES
+from meshclean.review.data import choose_by_number
 from meshclean.review.pictures import draw
 from meshclean.review.server import open_review
 
@@ -16,6 +19,8 @@ from .show import show_pictures
 
 # Un foro passante fino a questo diametro è un difetto.
 HOLE_LIMIT_MM = 1.0
+# Scelte di --choose per ogni zona e per ogni foro.
+NUMBERED_CHOICES = {"zone": CHOICES, "hole": ("auto", "keep", "close")}
 
 
 def positive_mm(text: str) -> float:
@@ -34,6 +39,14 @@ def face_count(text: str) -> int:
     return int(text)
 
 
+def numbered_choice(text: str) -> tuple[str, int, str]:
+    kind, _, rest = text.partition("=")
+    found = re.fullmatch(r"(zone|hole)([0-9]+)", kind)
+    if not found or rest not in NUMBERED_CHOICES[found[1]]:
+        raise argparse.ArgumentTypeError(f"non capisco '{text}': serve per esempio zone3=join oppure hole12=keep")
+    return found[1], int(found[2]), rest
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshclean", description="Diagnosi e riparazione di una mesh, fino ai file per la stampa o la scultura.")
     parser.add_argument("input", type=Path, help="file GLB, glTF, OBJ, STL o PLY, oppure una cartella _review da riaprire")
@@ -44,6 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--diagnose", action="store_true", help="solo diagnosi e rapporto, senza riparazione né altri file")
     parser.add_argument("--review", action="store_true", help="alla fine apre nel browser la pagina per rivedere i fori")
     parser.add_argument("--pictures", action="store_true", help="salva le immagini delle zone e dei fori da controllare. Con una cartella _review le rifà senza ripetere la riparazione")
+    parser.add_argument("--choose", type=numbered_choice, nargs="+", default=[], metavar="N=SCELTA", help="solo con una cartella _review: salva le scelte e rifà la riparazione. I numeri sono quelli delle immagini: zone3=join, split, keep o auto; hole12=keep, close o auto")
     parser.add_argument("--format", choices=["stl", "3mf"], help="formato del file da stampare (predefinito: stl)")
     parser.add_argument("--quads", type=face_count, metavar="N", help=f"numero massimo di facce della base a quad per la scultura (predefinito: {MAX_QUADS})")
     parser.add_argument("--even-quads", action="store_true", help="quad tutti della stessa grandezza, invece che più fitti dove c'è dettaglio")
@@ -77,9 +91,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--flatten-limit serve solo insieme a --flatten")
     if args.gap and args.no_seams:
         parser.error("--gap non serve con --no-seams")
+    if args.choose and not args.input.is_dir():
+        parser.error("--choose vuole una cartella _review: i numeri di zone e fori sono quelli delle sue immagini")
     try:
         if args.input.is_dir():
             folder = args.input
+            if args.choose:
+                choose_by_number(folder, args.choose)
+                rebuild(folder)
         else:
             settings = Settings(
                 input=str(args.input.resolve()), output=str(args.output), size=args.size or SCULPT_SIZE_MM, process=args.process,
@@ -93,8 +112,8 @@ def main(argv: list[str] | None = None) -> int:
             folder = process(settings)
         if args.pictures:
             show_pictures(draw(folder, print))
-        # Una cartella si apre nella pagina, a meno che si chiedano solo le immagini.
-        if args.review or (args.input.is_dir() and not args.pictures):
+        # Una cartella si apre nella pagina, a meno che si chieda altro.
+        if args.review or (args.input.is_dir() and not args.pictures and not args.choose):
             open_review(folder, rebuild)
     except (MeshcleanError, OSError) as exc:
         print(f"\nERRORE: {exc}", file=sys.stderr)

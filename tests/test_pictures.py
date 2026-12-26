@@ -9,7 +9,6 @@ from unittest import mock
 import numpy as np
 from PIL import Image
 
-from meshclean.cli.job import rebuild
 from meshclean.cli.main import main
 from meshclean.core.render import SHARP, Look, View, section
 from meshclean.core.seam import Solid
@@ -87,16 +86,22 @@ class PicturesTest(unittest.TestCase):
         self.assertFalse(opened)
         self.assertFalse(found["up_to_date"])
         self.assertTrue(found["zones"][0]["done"])
-        rebuild(folder)
-        found, _ = self.run_main(folder, "--pictures")
+        found, opened = self.run_main(folder, "--choose", "zone1=keep", "hole1=keep", "--pictures")
+        self.assertFalse(opened)
         self.assertTrue(found["up_to_date"])
         # Una zona con una scelta si mostra anche se era sicura, e i suoi forellini tornano nell'elenco.
         zone = found["zones"][0]
         self.assertEqual((zone["choice"], zone["done"]), ("keep", False))
         self.assertGreater(len(found["holes"]), 0)
         for hole in found["holes"]:
-            self.assertEqual(hole["choice"], "close" if hole["diameter_mm"] <= 1 else "keep")
-            self.assertEqual(hole["now"], "closed" if hole["diameter_mm"] <= 1 else "open")
+            closed = hole["diameter_mm"] <= 1 and hole["number"] != 1
+            self.assertEqual((hole["choice"], hole["now"]), ("close", "closed") if closed else ("keep", "open"))
+        self.assertLessEqual(found["holes"][0]["diameter_mm"], 1)
+        saved = json.loads((self.out / "blocchi_choices.json").read_text(encoding="utf-8"))
+        self.assertEqual(([zone["choice"] for zone in saved["zones"]], [hole["defect"] for hole in saved["holes"]]), (["keep"], [False]))
+        # Un numero sbagliato non cambia nulla, nemmeno le scelte giuste che ha accanto.
+        self.assertEqual(main([str(folder), "--choose", "zone1=auto", "zone9=join"]), 1)
+        self.assertEqual(data.load_scene(folder)["views"][0]["zones"][0]["choice"], "keep")
         for name in {zone["picture"], *(hole["picture"] for hole in found["holes"])}:
             with Image.open(self.out / "blocchi_pictures" / name) as image:
                 self.assertLess(max(image.size), 1600)
@@ -109,6 +114,12 @@ class PicturesTest(unittest.TestCase):
 
     def test_folder_without_review(self):
         self.assertEqual(main([str(self.out), "--pictures"]), 1)
+        self.assertEqual(main([str(self.out), "--choose", "zone1=join"]), 1)
+
+    def test_choices_need_a_folder_and_a_known_word(self):
+        for wrong in ([self.source, "--size", "10", "--choose", "zone1=join"], [self.out, "--choose", "zone1=close"], [self.out, "--choose", "foro1=keep"], [self.out, "--choose", "hole=keep"]):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                main([str(argument) for argument in wrong])
 
 
 if __name__ == "__main__":

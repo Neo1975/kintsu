@@ -20,6 +20,7 @@ from . import data
 
 TILE = (500, 390)
 HOLE_TILE = (372, 300)
+PLACE = (112, 100)  # riquadro con il modello intero, dentro quello di un foro
 HOLE_GRID = (4, 3)  # colonne e righe di una tavola di fori
 MAX_HOLE_SHEETS = 10
 SPACE = 8
@@ -33,6 +34,7 @@ DIRECTIONS = 150
 SAMPLES = 250
 # Sotto questa quota di punti visibili da fuori si taglia via ciò che sta davanti.
 MIN_SEEN = 0.1
+MIN_BLOCKED = 0.05  # parte della zona ferma attorno ai fori da tenere che merita di essere detta
 RED, BLUE, YELLOW, GOLD, INK = (np.array(color) / 255 for color in ((205, 30, 25), (30, 90, 215), (255, 205, 60), (245, 170, 0), (30, 40, 55)))
 
 
@@ -120,6 +122,15 @@ def crowded(points: np.ndarray, weights: np.ndarray, radius: float) -> np.ndarra
     near = cKDTree(points[some])
     totals = [weights[some][near.query_ball_point(point, radius)].sum() for point in points[some]]
     return points[some[int(np.argmax(totals))]]
+
+
+def whole_view(solid: Solid, toward: np.ndarray, size: tuple[int, int]) -> View:
+    """La vista più stretta che contiene tutto il modello."""
+    low, high = solid.vertices.min(axis=0), solid.vertices.max(axis=0)
+    view = View((low + high) / 2, toward, 1, size)
+    reach = np.abs(view.project(solid.vertices[pick(len(solid.vertices), 50_000)]) - np.array(size) / 2)
+    # Con una larghezza di 1 mm, project dà le distanze in pixel per mm: quello che serve è il rapporto più grande.
+    return replace(view, width_mm=float((2.1 * reach / np.array(size)).max()))
 
 
 # --- disegno ------------------------------------------------------------------------------
@@ -210,13 +221,6 @@ class Book:
     def after(self) -> Solid:
         return self.changes.after if self.changes else self.before
 
-    def whole(self, toward: np.ndarray) -> View:
-        low, high = self.before.vertices.min(axis=0), self.before.vertices.max(axis=0)
-        view = View((low + high) / 2, toward, 1, TILE)
-        reach = np.abs(view.project(self.before.vertices[pick(len(self.before.vertices), 50_000)]) - np.array(TILE) / 2)
-        # Con una larghezza di 1 mm, project dà le distanze in pixel per mm: quello che serve è il rapporto più grande.
-        return replace(view, width_mm=float((2.1 * reach / np.array(TILE)).max()))
-
     def slices(self, center: np.ndarray, across: np.ndarray, toward: np.ndarray) -> list[Image.Image]:
         """La stessa sezione prima e dopo. In alto c'è l'esterno."""
         width = SLICE * self.gap_mm
@@ -271,7 +275,7 @@ def zone_picture(book: Book, index: int, zone: dict, result: dict | None) -> Ima
     close = View(center, toward, close_mm, TILE, **hidden)
     middle = (points.min(axis=0) + points.max(axis=0)) / 2
     wide = View(middle, toward, max(1.5 * close_mm, 2.4 * float(np.percentile(np.linalg.norm(points - middle, axis=1), 95))), TILE)
-    whole = book.whole(toward)
+    whole = whole_view(book.before, toward, TILE)
 
     def mark(where: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         far = near.query(where, distance_upper_bound=1.5 * book.gap_mm)[0]
@@ -325,6 +329,8 @@ def zone_title(zone: dict, result: dict | None) -> str:
         parts.append(f"fori attorno: {zone['holes']}")
         if result:
             parts.append("lasciata com'era")
+    if result and result.get("blocked", 0) > MIN_BLOCKED:
+        parts.append(f"ferma per il {result['blocked']:.0%} attorno ai fori da tenere")
     if zone["choice"] == "auto" and zone["held"]:
         parts.append("per separarla si taglierebbero troppi attacchi")
     return "  |  ".join(parts)
@@ -343,6 +349,14 @@ def hole_tile(solid: Solid, hole: dict, text: str, color: np.ndarray) -> Image.I
     image = Look(solid, view).shade()
     path = [tuple(point) for point in view.project(np.concatenate([loop, loop[:1]]))]
     ImageDraw.Draw(image).line(path, fill=ink(color), width=3)
+    # In basso a sinistra il modello intero dallo stesso lato: da vicino non si capisce dove si è.
+    whole = whole_view(solid, sides[0], PLACE)
+    place = Look(solid, whole).shade()
+    x, y = whole.project(np.asarray(hole["center_mm"], dtype=np.float64)[None])[0]
+    draw = ImageDraw.Draw(place)
+    draw.ellipse((x - 5, y - 5, x + 5, y + 5), fill=ink(RED), outline="white", width=1)
+    draw.rectangle((0, 0, PLACE[0] - 1, PLACE[1] - 1), outline="white", width=2)
+    image.paste(place, (0, HOLE_TILE[1] - PLACE[1]))
     return label(ruler(image, view), text, 15)
 
 
@@ -399,7 +413,7 @@ def draw(folder: Path, show=lambda text: None) -> Path:
         zone_picture(book, index, zone, outcome).save(out / name)
         show(f"  {name}")
         about = {key: zone[key] for key in ("number", "choice", "sure", "held", "holes", "joined_mm2", "split_mm2", "center_mm", "radius_mm")}
-        about |= {key: outcome[key] for key in ("done", "holes_after", "added_mm3", "removed_mm3") if key in outcome} if outcome else {}
+        about |= {key: outcome[key] for key in ("done", "error", "holes_after", "added_mm3", "removed_mm3", "blocked") if key in outcome} if outcome else {}
         listed.append({"picture": name, **about})
 
     fates = hole_fates(holes, result)

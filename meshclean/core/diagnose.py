@@ -53,7 +53,7 @@ def list_components(vertices: np.ndarray, faces: np.ndarray, edges: Edges) -> di
     largest = real[np.argsort(-size[real].max(axis=1), kind="stable")][:MAX_LISTED]
     return {
         "components": len(real),
-        "largest_components": [{"triangles": int(triangles[i]), "size_mm": size[i].tolist()} for i in largest],
+        "largest_components": [{"triangles": int(triangles[i]), "size_mm": size[i].tolist(), "center_mm": ((low[i] + high[i]) / 2).tolist()} for i in largest],
     }
 
 

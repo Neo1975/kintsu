@@ -241,6 +241,18 @@ class ReportTest(unittest.TestCase):
         self.assertTrue(any("più sottile di 1 mm" in warning for warning in report["warnings"]))
         self.assertIn("chiusa e sana", text)
 
+    def test_detached_pieces_are_reported(self):
+        source, small = self.folder / "due.stl", box((2, 2, 2))
+        small.apply_translation((10, 0, 0))
+        concatenate([box((10, 10, 10)), small]).export(source)
+        for more in ((), ("--voxel", "0.5")):
+            report, _ = self.report(source, "--size", "16", *more)
+            warning = next(text for text in report["warnings"] if "pezzi staccati" in text)
+            self.assertIn("2 pezzi staccati", warning)
+            self.assertIn("uno lungo 2 mm", warning)
+        report, _ = self.report(source, "--size", "16", "--target", "sculpt", "--no-decimate")
+        self.assertFalse(any("pezzi staccati" in text for text in report["warnings"]))
+
     def test_full_run_and_failure_are_reported(self):
         source = self.folder / "pieno.glb"
         torus(1, 0.3).export(source)

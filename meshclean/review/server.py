@@ -14,7 +14,7 @@ import numpy as np
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.seam import CHOICES
 
-from .data import Detail, load_scene, save_choices, write_json
+from .data import Detail, choose_hole, load_scene, save_scene_choices
 
 STATIC = Path(__file__).parent / "static"
 # Tipi scritti qui: su Windows il registro di sistema può associarne di sbagliati.
@@ -68,9 +68,8 @@ class ReviewServer(ThreadingHTTPServer):
             if index not in range(len(holes)):
                 raise ValueError("foro inesistente")
             hole = holes[index]
-            hole["chosen"] = defect is not None
-            hole["defect"] = hole["small"] if defect is None else bool(defect)
-            self.save_choices()
+            choose_hole(hole, defect)
+            save_scene_choices(self.folder, self.scene)
             return {"defect": hole["defect"], "chosen": hole["chosen"]}
 
     def choose_zone(self, index: int, choice: str) -> dict:
@@ -82,13 +81,8 @@ class ReviewServer(ThreadingHTTPServer):
             if index not in range(len(zones)) or choice not in CHOICES:
                 raise ValueError("zona o scelta inesistente")
             zones[index]["choice"] = choice
-            self.save_choices()
+            save_scene_choices(self.folder, self.scene)
             return {"choice": choice}
-
-    def save_choices(self) -> None:
-        original = self.scene["views"][0]
-        save_choices(self.folder.parent / self.scene["choices"], self.scene["size_mm"], original["holes"], original.get("zones", []))
-        write_json(self.folder / "scene.json", self.scene)
 
 
 class Handler(BaseHTTPRequestHandler):
