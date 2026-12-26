@@ -2,7 +2,6 @@
 
 import copy
 import importlib.util
-import json
 import platform
 import time
 from dataclasses import asdict, dataclass
@@ -62,7 +61,7 @@ class Settings:
     voxel: float | None
     up: str
     diagnose_only: bool
-    review: bool
+    review: bool  # salva la cartella di revisione, per la pagina o per le immagini
     # Con un valore predefinito: mancano nelle cartelle di revisione create dalle versioni precedenti.
     quality: str = "standard"
     tolerance: float | None = None
@@ -576,11 +575,19 @@ def save_result(settings: Settings, session: Session, scene: dict, before: dict,
     if built.base:
         views.append(session.timed("pagina, base a quad", data.save_base, folder, built.base, session.report["quads"]))
     scene["views"] = views
-    zones = before["seams"]["zones"]
-    # Un foro che l'utente vuole tenere conta anche per le zone attorno: la pagina deve accorgersi che la scelta è nuova.
-    scene["applied"] = ["kept" if zones and hole.get("chosen") and not hole["defect"] else bool(hole["defect"]) for hole in before["through_hole_list"]]
-    scene["applied_zones"] = [zone["choice"] for zone in zones]
+    scene["applied"], scene["applied_zones"] = data.applied_choices({"holes": before["through_hole_list"], "zones": before["seams"]["zones"]})
+    scene["noise_mm"] = noise_mm(session.report)
     data.save_scene(folder, scene)
+
+
+def noise_mm(found: dict) -> float:
+    """Di quanto il risultato può scostarsi dall'originale anche dove nessuno ha riparato nulla."""
+    light, none = found.get("decimation", {}), {"p99_mm": 0.0, "max_mm": 0.0}
+    flattened = found.get("flattening", none)["max_mm"]
+    if total := light.get("deviation_from_original"):  # comprende già voxel e spianatura
+        return max(total["p99_mm"], flattened)
+    # Senza una misura, per il voxel si conta metà del suo lato.
+    return (light.get("deviation") or none)["p99_mm"] + flattened + found.get("voxel", {"voxel_mm": 0.0})["voxel_mm"] / 2
 
 
 def save_report(settings: Settings, session: Session) -> None:
@@ -590,7 +597,7 @@ def save_report(settings: Settings, session: Session) -> None:
 
 
 def process(settings: Settings) -> Path | None:
-    """Esecuzione completa. Restituisce la cartella della pagina di revisione, se richiesta."""
+    """Esecuzione completa. Restituisce la cartella di revisione, se richiesta."""
     session = Session(settings)
     mesh, before, seams = inspect(settings, session)
     folder = settings.path("review") if settings.review else None
@@ -624,7 +631,7 @@ def rebuild(folder: Path) -> None:
     saved, original, frame = data.load_job(folder)
     # La cartella può essere stata spostata: i risultati vanno accanto a lei.
     settings = Settings(**{**saved, "output": str(folder.parent), "diagnose_only": False, "review": True})
-    scene = json.loads((folder / "scene.json").read_text(encoding="utf-8"))
+    scene = data.load_scene(folder)
     mesh, holes = data.load_view(folder, scene["views"][0])
     session = Session(settings)
     before = copy.deepcopy(original["diagnosis"])

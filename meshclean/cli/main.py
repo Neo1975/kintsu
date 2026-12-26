@@ -8,9 +8,11 @@ from pathlib import Path
 from meshclean.core import io
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.quad import MAX_QUADS
+from meshclean.review.pictures import draw
 from meshclean.review.server import open_review
 
 from .job import DEFAULT_FLATTEN_MM, DEFAULT_VOXEL_MM, MIN_THICKNESS_MM, SCULPT_FACES, SCULPT_SIZE_MM, TOLERANCE_MM, Settings, process, rebuild
+from .show import show_pictures
 
 # Un foro passante fino a questo diametro è un difetto.
 HOLE_LIMIT_MM = 1.0
@@ -41,6 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-thickness", type=positive_mm, metavar="MM", help="segnala le pareti più sottili di così (predefinito: 0,6 a resina, 1 a filamento)")
     parser.add_argument("--diagnose", action="store_true", help="solo diagnosi e rapporto, senza riparazione né altri file")
     parser.add_argument("--review", action="store_true", help="alla fine apre nel browser la pagina per rivedere i fori")
+    parser.add_argument("--pictures", action="store_true", help="salva le immagini delle zone e dei fori da controllare. Con una cartella _review le rifà senza ripetere la riparazione")
     parser.add_argument("--format", choices=["stl", "3mf"], help="formato del file da stampare (predefinito: stl)")
     parser.add_argument("--quads", type=face_count, metavar="N", help=f"numero massimo di facce della base a quad per la scultura (predefinito: {MAX_QUADS})")
     parser.add_argument("--even-quads", action="store_true", help="quad tutti della stessa grandezza, invece che più fitti dove c'è dettaglio")
@@ -76,19 +79,23 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--gap non serve con --no-seams")
     try:
         if args.input.is_dir():
-            open_review(args.input, rebuild)
+            folder = args.input
         else:
             settings = Settings(
                 input=str(args.input.resolve()), output=str(args.output), size=args.size or SCULPT_SIZE_MM, process=args.process,
                 hole_limit=args.hole_limit, voxel=args.voxel, up=args.up or io.UP_AXIS.get(args.input.suffix.lower(), "y"),
-                diagnose_only=args.diagnose, review=args.review,
+                diagnose_only=args.diagnose, review=args.review or args.pictures,
                 quality=args.quality, tolerance=args.tolerance, faces=args.faces or (SCULPT_FACES if sculpt else None), decimate=not args.no_decimate,
                 flatten=args.flatten, flatten_limit=args.flatten_limit or DEFAULT_FLATTEN_MM, min_thickness=args.min_thickness,
                 format=args.format or "stl", target=args.target, size_given=args.size is not None, quads=args.quads,
                 even_quads=args.even_quads, seams=not args.no_seams, gap=args.gap,
             )
-            if folder := process(settings):
-                open_review(folder, rebuild)
+            folder = process(settings)
+        if args.pictures:
+            show_pictures(draw(folder, print))
+        # Una cartella si apre nella pagina, a meno che si chiedano solo le immagini.
+        if args.review or (args.input.is_dir() and not args.pictures):
+            open_review(folder, rebuild)
     except (MeshcleanError, OSError) as exc:
         print(f"\nERRORE: {exc}", file=sys.stderr)
         return 1

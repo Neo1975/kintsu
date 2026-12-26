@@ -14,7 +14,7 @@ import numpy as np
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.seam import CHOICES
 
-from .data import Detail, save_choices, write_json
+from .data import Detail, load_scene, save_choices, write_json
 
 STATIC = Path(__file__).parent / "static"
 # Tipi scritti qui: su Windows il registro di sistema può associarne di sbagliati.
@@ -37,7 +37,7 @@ class ReviewServer(ThreadingHTTPServer):
 
     def load(self) -> None:
         (self.folder / "job.json").stat()  # manca nelle revisioni fatte con le versioni precedenti
-        scene = json.loads((self.folder / "scene.json").read_text(encoding="utf-8"))
+        scene = load_scene(self.folder)
         details = {view["name"]: Detail(self.folder, view["name"]) for view in scene["views"]}
         self.scene, self.details = scene, details
 

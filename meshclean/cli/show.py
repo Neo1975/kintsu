@@ -1,5 +1,8 @@
 """Testi della riga di comando."""
 
+import json
+from pathlib import Path
+
 MAX_SHOWN_WIDE_HOLES = 10
 MAX_SHOWN_BENT = 5
 MAX_SHOWN_FILLED = 5
@@ -87,6 +90,18 @@ def show_seams(info: dict) -> None:
         print(f"  {zone['number']:4}  {zone['area_mm2']:4.0f}  {zone['holes']:12}  {point(zone['center_mm'])}  {seam_note(zone)}".rstrip())
     if len(zones) > MAX_SHOWN_SEAMS:
         print(f"  ... altre {len(zones) - MAX_SHOWN_SEAMS} più piccole, nel rapporto")
+
+
+def show_pictures(folder: Path) -> None:
+    """Che cosa c'è nella cartella delle immagini."""
+    found = json.loads((folder / "pictures.json").read_text(encoding="utf-8"))
+    print(f"\nImmagini in {folder.resolve()}")
+    print(f"  zone da guardare       {len(found['zones'])}" + (f", altre {found['zones_not_pictured']} sicure senza immagine" if found["zones_not_pictured"] else ""))
+    print(f"  fori                   {len(found['holes'])}" + (f", altri {found['holes_not_pictured']} senza immagine" if found["holes_not_pictured"] else ""))
+    if found["holes_gone_with_zones"]:
+        print(f"                         altri {found['holes_gone_with_zones']}, piccoli, non ci sono più dopo la correzione delle zone")
+    if not found["up_to_date"]:
+        print("  Qualche scelta è cambiata dopo l'ultima riparazione: il risultato nelle immagini è quello di prima.")
 
 
 def show_seam(number: int, result: dict) -> None:

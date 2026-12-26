@@ -150,6 +150,7 @@ def save_view(folder: Path, name: str, title: str, mesh: trimesh.Trimesh, info: 
         "reliable": info["through_holes_reliable"], "limit_mm": info["through_hole_limit_mm"],
         "holes": holes, "closed": info.get("closed_holes", []), "spots": spots(info),
         "zones": for_json(info.get("seams", {"zones": []})["zones"]), "fixed": fixed_zones(info.get("fixed_seams", [])),
+        "zone_results": for_json(info.get("fixed_seams", [])),
     }
 
 
@@ -199,6 +200,18 @@ def write_json(path: Path, value) -> None:
 
 def save_scene(folder: Path, scene: dict) -> None:
     write_json(folder / "scene.json", scene)
+
+
+def load_scene(folder: Path) -> dict:
+    return json.loads((folder / "scene.json").read_text(encoding="utf-8"))
+
+
+def applied_choices(view: dict) -> tuple[list, list]:
+    """Le scelte sull'originale come contano per la riparazione: se cambiano, il risultato non è più aggiornato."""
+    zones = view.get("zones", [])
+    # Un foro che l'utente vuole tenere conta anche per le zone attorno.
+    holes = ["kept" if zones and hole.get("chosen") and not hole["defect"] else bool(hole["defect"]) for hole in view["holes"]]
+    return holes, [zone["choice"] for zone in zones]
 
 
 def load_view(folder: Path, view: dict) -> tuple[trimesh.Trimesh, list[dict]]:
