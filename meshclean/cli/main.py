@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from meshclean.core import io
+from meshclean.core.decimate import METHODS
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.quad import MAX_QUADS
 from meshclean.core.seam import CHOICES
@@ -66,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--gap", type=positive_mm, metavar="MM", help="dove due superfici si toccano a tratti, le unisce se il vuoto è più stretto di così e le separa se è più largo (predefinito: 0,3 a resina, 0,5 a filamento)")
     parser.add_argument("--no-seams", action="store_true", help="lascia come sono le superfici che si toccano a tratti")
     parser.add_argument("--voxel", type=positive_mm, metavar="MM", help=f"esegue comunque il voxel remesh, con questo lato. Senza, si usa solo se serve, a {DEFAULT_VOXEL_MM}")
+    parser.add_argument("--reduction", choices=METHODS, help="come si riducono le facce. precise: più fedele all'originale. fast: più rapido, il metodo delle versioni precedenti (predefinito: precise per la stampa, fast per la scultura)")
     amount = parser.add_mutually_exclusive_group()
     amount.add_argument("--quality", choices=list(TOLERANCE_MM["resin"]), default="standard", help="bozza, standard o dettagliato: quanto può scostarsi la superficie quando si riducono le facce (predefinito: standard)")
     amount.add_argument("--tolerance", type=positive_mm, metavar="MM", help="scostamento ammesso, al posto di --quality")
@@ -104,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
                 input=str(args.input.resolve()), output=str(args.output), size=args.size or SCULPT_SIZE_MM, process=args.process,
                 hole_limit=args.hole_limit, voxel=args.voxel, up=args.up or io.UP_AXIS.get(args.input.suffix.lower(), "y"),
                 diagnose_only=args.diagnose, review=args.review or args.pictures,
-                quality=args.quality, tolerance=args.tolerance, faces=args.faces or (SCULPT_FACES if sculpt else None), decimate=not args.no_decimate,
+                quality=args.quality, tolerance=args.tolerance, faces=args.faces or (SCULPT_FACES if sculpt else None), decimate=not args.no_decimate, reduction=args.reduction,
                 flatten=args.flatten, flatten_limit=args.flatten_limit or DEFAULT_FLATTEN_MM, min_thickness=args.min_thickness,
                 format=args.format or "stl", target=args.target, size_given=args.size is not None, quads=args.quads,
                 even_quads=args.even_quads, seams=not args.no_seams, gap=args.gap,

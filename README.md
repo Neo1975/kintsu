@@ -78,6 +78,7 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--faces` | numero di facce finale, al posto della tolleranza. Per la scultura è quello della copia leggera |
 | `--quads` | solo per la scultura: numero massimo di facce della base a quad. Senza, 200.000 |
 | `--even-quads` | solo per la scultura: quad tutti della stessa grandezza, invece che più fitti dove c'è dettaglio. Con `--quads` ne dà circa quel numero, senza da 10.000 a 50.000 |
+| `--reduction` | come si riducono le facce: `precise` è più fedele, `fast` più rapido. Predefinito: `precise` per la stampa, `fast` per la scultura. Vedi [Decimazione](#decimazione) |
 | `--no-decimate` | non riduce le facce. Per la scultura salva solo il riferimento |
 | `--flatten` | `planes` spiana le zone piane, `all` toglie le ondulazioni anche da quelle curve. Senza, la superficie non viene spianata |
 | `--flatten-limit` | spostamento massimo della spianatura in mm. Predefinito 0,2 |
@@ -205,13 +206,18 @@ La stessa mappa a colori è salvata in `out\drago_flatten.ply`, che si apre con 
 
 ## Decimazione
 
-Alla fine le facce vengono ridotte al minimo che rispetta la tolleranza:
+Alla fine le facce vengono ridotte entro una tolleranza:
 
 | Qualità | Resina | Filamento |
 | --- | --- | --- |
 | `draft` | 0,10 mm | 0,10 mm |
 | `standard` | 0,05 mm | 0,05 mm |
 | `detailed` | 0,02 mm | 0,02 mm |
+
+Ci sono due metodi, da scegliere con `--reduction`:
+
+- **`precise`**, predefinito per la stampa: toglie uno spigolo alla volta, sempre quello che fa meno danno, e rifiuta quelli che creerebbero un incrocio. Scende a tappe e dopo ogni tappa gira le diagonali messe male e aggiunge un vertice dove manca. Si ferma al 60% della tolleranza: le facce restano più o meno quelle di `fast` e lo scostamento medio circa si dimezza.
+- **`fast`**, quello delle versioni precedenti: toglie gli spigoli a gruppi e cerca il minimo di facce che rispetta la tolleranza. Impiega meno tempo: su un modello da 2 milioni di facce circa 40 secondi invece di 100.
 
 Una scritta incisa può rovinarsi anche restando entro la tolleranza, perché occupa pochissima superficie. Le [immagini](#immagini-da-controllare) mostrano prima e dopo i punti più cambiati: se lì si perde qualcosa, rilancia con `--quality detailed`.
 
@@ -220,7 +226,7 @@ Lo scostamento si misura su 200.000 punti per verso, dal risultato all'originale
 - il 99% dei punti sta entro la tolleranza, e nessuno oltre 4 volte tanto;
 - la mesh resta chiusa e manifold, senza nuove facce incrociate, con le stesse componenti e gli stessi fori passanti.
 
-Dove la riduzione crea un difetto, per esempio tra due pareti quasi a contatto o su una briciola minuscola, la superficie resta densa solo in quel punto e il resto si riduce lo stesso. L'elenco dei tentativi indica quante sono queste zone protette.
+Dove la riduzione crea un difetto, per esempio tra due pareti quasi a contatto o su una briciola minuscola, la superficie resta densa solo in quel punto e il resto si riduce lo stesso. L'elenco dei tentativi indica quante sono queste zone protette. Se `precise` non trova una soluzione, o si blocca presto, il programma prosegue da solo con `fast`: il metodo usato davvero è in `decimation.method`, nel rapporto.
 Se nessun tentativo è buono, il file resta con tutte le facce e il programma lo segnala.
 
 Le zone riparate non contano come scostamento. Dopo un voxel remesh viene indicato anche lo scostamento totale, voxel ed eventuale spianatura compresi.

@@ -77,6 +77,7 @@ Per i fori, la soglia automatica è solo la misura: fino a 1 mm si chiudono, gli
 **Dettagli e base** non si correggono con le scelte ma con due opzioni:
 
 - Un dettaglio che si leggeva e ora non si legge più: `--quality detailed`. Conserva di più e cambia solo il numero di facce, quindi usala senza chiedere e dillo alla fine. Usala anche nel dubbio, se l'utente ha chiesto di conservare scritte o disegni. Se `tolerance_mm` è già 0,02 non proporre valori più piccoli: in una prova 0,01 ha più che raddoppiato le facce senza differenze visibili. Indica all'utente `details.png` e lascia giudicare a lui.
+- Il modo di ridurre le facce si sceglie con `--reduction`: lascia `precise`, che è il predefinito e il più fedele. Passa a `fast` solo se l'utente ha fretta o vuole un risultato come quello delle versioni precedenti.
 - La base: in `<nome>_report.json`, `result.base.first_layer_ratio` è la parte che entra nel primo strato, e a filamento sotto 0,8 c'è un avviso. Se il pezzo dovrebbe avere una base piana, proponi `--flatten planes`. Sposta la superficie, al massimo di 0,2 mm, anche nelle altre zone piane: **serve il sì dell'utente**. Se invece poggia su piedi, suole o ruote, spianare di solito non basta. Riferisci all'utente di quanto può abbassare il modello sotto il piano nello slicer: è scritto nell'avviso e in `result.base.sink_mm`.
 
 ## 5. Applicare

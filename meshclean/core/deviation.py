@@ -1,5 +1,7 @@
 """Scostamento tra due superfici, nei due versi, su punti distribuiti sull'area."""
 
+from functools import cached_property
+
 import igl
 import numpy as np
 import trimesh
@@ -53,6 +55,19 @@ class Reference:
             covered = np.asarray(igl.fast_winding_number(self.vertices, self.faces, self.points + offset * normals)) > 0.5
             if not covered.all():
                 self.points = self.points[~covered]
+
+    @cached_property
+    def normals(self) -> np.ndarray:
+        """Normali delle facce, di lunghezza 1."""
+        normals = cross_products(self.vertices, self.faces)
+        return normals / np.maximum(np.linalg.norm(normals, axis=1), np.finfo(float).tiny)[:, None]
+
+    def nearest(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Per ogni punto: distanza dalla superficie, faccia più vicina e punto più vicino."""
+        if not len(points):
+            return np.zeros(0), np.zeros(0, dtype=np.int64), np.zeros((0, 3))
+        squared, found, closest = self.tree.squared_distance(self.vertices, self.faces, np.ascontiguousarray(points))
+        return np.sqrt(np.maximum(np.asarray(squared).ravel(), 0)), np.asarray(found).ravel(), np.asarray(closest).reshape(-1, 3)
 
     def compare(self, mesh: trimesh.Trimesh) -> dict:
         return self.locate(mesh, np.inf)[0]

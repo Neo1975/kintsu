@@ -68,6 +68,7 @@ class Settings:
     tolerance: float | None = None
     faces: int | None = None
     decimate: bool = True
+    reduction: str | None = None  # "precise" o "fast". Senza, dipende dallo scopo
     flatten: str | None = None  # "planes" o "all"
     flatten_limit: float = DEFAULT_FLATTEN_MM
     min_thickness: float | None = None
@@ -99,6 +100,11 @@ class Settings:
     def tolerance_mm(self) -> float:
         return self.tolerance or TOLERANCE_MM[self.process][self.quality]
 
+    @property
+    def method(self) -> str:
+        """Per la scultura la copia leggera è solo un punto di partenza: basta il metodo veloce."""
+        return self.reduction or ("fast" if self.sculpt else "precise")
+
     def path(self, suffix: str) -> Path:
         return Path(self.output) / f"{self.stem}_{suffix}"
 
@@ -115,8 +121,8 @@ class Session:
             "parameters": {
                 "target": settings.target, "size_mm": settings.size, "process": settings.process, "hole_limit_mm": settings.hole_limit,
                 "diagnose_only": settings.diagnose_only,
-                "tolerance_mm": settings.tolerance_mm, "faces": settings.faces, "decimate": settings.decimate, "quads": settings.quads,
-                "even_quads": settings.even_quads,
+                "tolerance_mm": settings.tolerance_mm, "faces": settings.faces, "decimate": settings.decimate,
+                "reduction": settings.method, "quads": settings.quads, "even_quads": settings.even_quads,
                 "flatten": settings.flatten, "flatten_limit_mm": settings.flatten_limit, "min_thickness_mm": settings.thickness_mm,
                 "seams": settings.seams, "min_gap_mm": settings.gap_mm,
             },
@@ -421,12 +427,15 @@ def lighten(settings: Settings, session: Session, mesh, info: dict, reference: R
     """
     tolerance = settings.tolerance_mm
     goal = f"a {settings.faces} facce" if settings.faces else f"entro {tolerance:g} mm"
-    print(f"\n{'Copia leggera' if settings.sculpt else 'Decimazione'} {goal}...", flush=True)
+    print(f"\n{'Copia leggera' if settings.sculpt else 'Decimazione'} {goal}, metodo {settings.method}...", flush=True)
     light, checks, deviation, trials = session.timed(
-        "decimazione", decimate.decimate, mesh, info, reference, tolerance, settings.faces, show_trial
+        "decimazione", decimate.decimate, mesh, info, reference, tolerance, settings.faces, show_trial, settings.method
     )
+    method = trials[-1]["method"] if trials else settings.method
+    if method != settings.method:
+        print(f"  con {settings.method} non si riesce: ho usato {method}")
     session.report["decimation"] = metrics = {
-        "tolerance_mm": tolerance, "triangles_before": len(mesh.faces), "triangles_after": len(mesh.faces if light is None else light.faces),
+        "method": method, "tolerance_mm": tolerance, "triangles_before": len(mesh.faces), "triangles_after": len(mesh.faces if light is None else light.faces),
         "deviation": deviation, "trials": trials,
     }
     if light is None:

@@ -116,7 +116,9 @@ class DetailsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
             relief_plate(top=engraving).export(folder / "lastra.stl")
-            self.assertEqual(main([str(folder / "lastra.stl"), "--size", "40", "--quality", "draft", "-o", name, "--pictures"]), 0)
+            # "precise" conserva il disegno: per avere qualcosa da mostrare serve "fast".
+            options = ["--quality", "draft", "--reduction", "fast", "-o", name, "--pictures"]
+            self.assertEqual(main([str(folder / "lastra.stl"), "--size", "40", *options]), 0)
             found = json.loads((folder / "lastra_pictures" / "pictures.json").read_text(encoding="utf-8"))["details"]
             self.assertGreater(len(found), 0)
             self.assertTrue({"depth_mm", "kept_ratio"} <= set(found[0]))
