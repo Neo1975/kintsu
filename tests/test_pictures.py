@@ -45,6 +45,13 @@ class RenderTest(unittest.TestCase):
         # Attraverso il foro si vede lo sfondo.
         self.assertEqual(tuple(image[through[1], through[0]]), tuple(image[0, 0]))
 
+    def test_relief_makes_a_faint_drawing_stand_out(self):
+        look = Look(Solid(relief_plate(top=lambda x, y: engraving(x, y) / 5)), View([32, 23, 4], [0, 0, 1], 14, SIZE))
+        plain, strong = (np.asarray(look.shade(relief=relief)).astype(int)[:, :, 0] for relief in (1, 3))
+        self.assertGreater(np.ptp(strong), 2 * np.ptp(plain))
+        # Dove la superficie è piatta la luce non cambia.
+        self.assertEqual(strong[5, 5], plain[5, 5])
+
     def test_the_way_through_a_hole_is_its_axis(self):
         turn = np.linspace(0, 2 * np.pi, 20, endpoint=False)
         loop = np.column_stack([1.9 * np.cos(turn), 1.9 * np.sin(turn), np.zeros(20)])

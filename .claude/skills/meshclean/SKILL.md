@@ -9,6 +9,8 @@ Il lavoro è diviso così: **il programma cambia la geometria, tu scegli**. Il p
 
 Per questo non scrivere script che spostano vertici, non usare altri programmi sulla mesh e non modificare a mano i file della cartella `_review`. Le scelte passano solo da `--choose`: restano nel file `<nome>_choices.json`, così l'utente può rileggerle, correggerle e ripetere tutto anche senza di te.
 
+Non scrivere neanche programmi che misurano la mesh. Un modello IA ha spesso milioni di facce: un calcolo improvvisato può durare un'ora o riempire la memoria, e l'utente vede solo un terminale fermo. Le misure utili sono già nel rapporto e nelle immagini. Se non bastano per decidere, scegli la strada più sicura e di' all'utente che cosa resta incerto.
+
 ## 1. Prima di partire
 
 Servono il file, la **dimensione** del lato maggiore in mm e lo scopo: stampa a resina, stampa a filamento o scultura. Se l'utente li ha già detti, parti. Se manca qualcosa chiedilo in una volta sola, insieme a quali fori sono voluti, se lo sa. Non inventare la dimensione: tutte le soglie sono in millimetri, quindi una dimensione sbagliata cambia tutte le decisioni.
@@ -31,7 +33,7 @@ python -m meshclean "/percorso/drago.glb" --size 180 --pictures
 
 I percorsi con la barra `/` vanno bene su Mac, Linux e Windows. Per il filamento aggiungi `--process filament`, per la scultura `--target sculpt`. Le altre opzioni sono nella tabella del `README.md`: al primo giro usa solo quelle che l'utente ha chiesto.
 
-Può durare da mezzo minuto a più di dieci. Lancialo in background e aspetta che finisca, altrimenti il limite di tempo dei comandi lo interrompe. Se `out/<nome>_review` c'è già ed è di questo modello, con la stessa dimensione e lo stesso scopo, non ripetere il primo giro: bastano le immagini, con `python -m meshclean "out/drago_review" --pictures`.
+Può durare da mezzo minuto a più di dieci. Lancialo in background e aspetta che finisca, altrimenti il limite di tempo dei comandi lo interrompe. Se `out/<nome>_review` c'è già ed è di questo modello, puoi saltare il primo giro e rifare solo le immagini, con `python -m meshclean "out/drago_review" --pictures`. Prima però confronta `parameters` in `<nome>_report.json` con quello che serve adesso: `size_mm`, `process`, `target`, `flatten` e `tolerance_mm`, che per la qualità standard oggi è 0,05. Se qualcosa non torna, il giro è vecchio: riparti dal file del modello.
 
 Se esiste già `out/<nome>_choices.json`, contiene scelte fatte prima, magari dall'utente nella pagina. Il programma le applica da solo. Rispettale: cambiane una solo se l'utente lo chiede.
 
@@ -43,7 +45,7 @@ Leggi `out/<nome>_pictures/pictures.json`, poi apri **tutte** le immagini che el
 
 **Tavole dei fori** (`holes_NN.png`). Ogni riquadro ha il foro visto lungo il suo asse e, nell'angolo, il modello intero con un punto rosso. Guarda sempre il punto: lo stesso forellino è un difetto tra due superfici e un dettaglio voluto in una treccia. Anello rosso: verrà chiuso. Blu: resta. Giallo: era largo ed è sparito correggendo una zona.
 
-**Tavola dei dettagli** (`details.png`). Tre punti cambiati dalla riduzione delle facce: dove si trovano, com'erano e come sono. Nei primi due («disegno perso?») cerca scritte, graffiti e incisioni e chiediti se si riconoscono ancora; anche quando si leggono bene, il riquadro mostra il punto messo peggio. Il terzo («sfaccettature») mostra le curve più spigolose. Il rapporto non dice se si sono rovinati, perché una scritta occupa poca superficie e resta dentro la tolleranza: lo vedi solo tu. Le sfaccettature leggere su una curva, viste così ingrandite, in stampa non si notano.
+**Tavola dei dettagli** (`details.png`). Tre punti cambiati dalla riduzione delle facce: dove si trovano, com'erano e come sono. Nei primi due («disegno perso?») cerca scritte, graffiti e incisioni e chiediti se si riconoscono ancora; anche quando si leggono bene, il riquadro mostra il punto messo peggio. Il terzo («sfaccettature») mostra le curve più spigolose. Da vicino il rilievo è accentuato, prima e dopo allo stesso modo, quindi incisioni e spigoli sembrano più marcati di come sono. Il rapporto non dice se si sono rovinati, perché una scritta occupa poca superficie e resta dentro la tolleranza: lo vedi solo tu. Le sfaccettature leggere su una curva, viste così ingrandite, in stampa non si notano.
 
 ## 4. Decidere
 
@@ -74,7 +76,7 @@ Per i fori, la soglia automatica è solo la misura: fino a 1 mm si chiudono, gli
 
 **Dettagli e base** non si correggono con le scelte ma con due opzioni:
 
-- Un dettaglio che si leggeva e ora non si legge più: `--quality detailed`. Conserva di più e cambia solo il numero di facce, quindi usala senza chiedere e dillo alla fine.
+- Un dettaglio che si leggeva e ora non si legge più: `--quality detailed`. Conserva di più e cambia solo il numero di facce, quindi usala senza chiedere e dillo alla fine. Usala anche nel dubbio, se l'utente ha chiesto di conservare scritte o disegni. Se `tolerance_mm` è già 0,02 non c'è altro da provare: indica all'utente `details.png` e lascia giudicare a lui.
 - La base: in `<nome>_report.json`, `result.base.first_layer_ratio` è la parte che entra nel primo strato, e a filamento sotto 0,8 c'è un avviso. Se il pezzo dovrebbe avere una base piana, proponi `--flatten planes`. Sposta la superficie, al massimo di 0,2 mm, anche nelle altre zone piane: **serve il sì dell'utente**. Se invece poggia su piedi, suole o ruote, spianare di solito non basta. Riferisci all'utente di quanto può abbassare il modello sotto il piano nello slicer: è scritto nell'avviso e in `result.base.sink_mm`.
 
 ## 5. Applicare

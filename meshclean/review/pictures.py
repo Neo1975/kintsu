@@ -45,6 +45,8 @@ MIN_DETAIL_SAMPLES = 20
 MIN_TURN = 2.0  # sotto questi gradi in media non c'è nulla da vedere
 # Variazione delle normali, in gradi, sotto la quale un disegno è appena accennato: conta meno.
 FAINT = 8.0
+# Le pendenze si accentuano di tanto, prima e dopo allo stesso modo: un'incisione da 0,1 mm altrimenti non si distingue.
+RELIEF = 3.0
 RED, BLUE, YELLOW, GOLD, INK = (np.array(color) / 255 for color in ((205, 30, 25), (30, 90, 215), (255, 205, 60), (245, 170, 0), (30, 40, 55)))
 
 
@@ -440,8 +442,8 @@ def details_picture(changes: Changes, places: list[dict]) -> Image.Image:
         title = f"Punto {index}: " + ("disegno perso?" if place["reason"] == "lost" else "sfaccettature")
         rows[0].append(frame(label(ruler(Look(changes.before, whole).shade(), whole), title), whole, close))
         for row, solid, text in ((1, changes.before, "prima"), (2, changes.after, "dopo")):
-            rows[row].append(label(ruler(Look(solid, close).shade(), close), f"Punto {index}, {text}"))
-    return sheet("Dettagli: dove la riduzione delle facce ha cambiato maggiormente la superficie", rows)
+            rows[row].append(label(ruler(Look(solid, close).shade(relief=RELIEF), close), f"Punto {index}, {text}"))
+    return sheet("Dettagli: dove la riduzione delle facce ha cambiato maggiormente la superficie. Da vicino il rilievo appare accentuato", rows)
 
 
 # --- cartella -----------------------------------------------------------------------------
