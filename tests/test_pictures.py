@@ -68,6 +68,26 @@ class DetailsTest(unittest.TestCase):
         self.assertGreater(first["toward"][2], 0.7)
         self.assertEqual(pictures.most_changed(pictures.Changes(engraved, engraved, 0.35, 0.5)), [])
 
+    def test_a_faint_drawing_is_not_hidden_by_facets(self):
+        def waves(x):
+            return 0.6 * np.sin(2 * np.pi * x / 4) * (x < 20)
+
+        def drawn(x, y):
+            return waves(x) + engraving(x, y) / 5
+
+        def facets(x, y):
+            # Le onde a tratti dritti di 0,5 mm, scostati al massimo di 0,05 mm, e il disegno perso.
+            start = np.floor(2 * x) / 2
+            return waves(start) + (x - start) * 2 * (waves(start + 0.5) - waves(start))
+
+        before, after = (Solid(relief_plate(top=top, size=(40, 30, 6))) for top in (drawn, facets))
+        places = pictures.most_changed(pictures.Changes(before, after, 0.35, 0.5))
+        self.assertEqual([place["reason"] for place in places], ["lost", "lost", "turned"])
+        self.assertTrue((abs(places[0]["center_mm"] - [32, 23, 6]) < [5, 4, 0.5]).all(), places)
+        # Sulle onde le normali girano di più, ma il disegno si riconosce ancora.
+        self.assertLess(places[2]["center_mm"][0], 21)
+        self.assertGreater(places[2]["turned_deg"], places[0]["turned_deg"])
+
     def test_repaired_places_are_left_to_their_pictures(self):
         engraved, plain = (Solid(relief_plate(top=top)) for top in (engraving, None))
         places = pictures.most_changed(pictures.Changes(engraved, plain, 0.0, 0.1))

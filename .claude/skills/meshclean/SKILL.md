@@ -43,7 +43,7 @@ Leggi `out/<nome>_pictures/pictures.json`, poi apri **tutte** le immagini che el
 
 **Tavole dei fori** (`holes_NN.png`). Ogni riquadro ha il foro visto lungo il suo asse e, nell'angolo, il modello intero con un punto rosso. Guarda sempre il punto: lo stesso forellino è un difetto tra due superfici e un dettaglio voluto in una treccia. Anello rosso: verrà chiuso. Blu: resta. Giallo: era largo ed è sparito correggendo una zona.
 
-**Tavola dei dettagli** (`details.png`). I tre punti in cui la riduzione delle facce ha cambiato maggiormente la superficie: dove si trovano, com'erano e come sono. Cerca scritte, incisioni, rivetti, tubi, ciocche. Il rapporto non dice se si sono rovinati, perché una scritta occupa poca superficie e resta dentro la tolleranza: lo vedi solo tu. Le sfaccettature leggere su una curva, viste così ingrandite, in stampa non si notano.
+**Tavola dei dettagli** (`details.png`). Tre punti cambiati dalla riduzione delle facce: dove si trovano, com'erano e come sono. Nei primi due («disegno perso?») cerca scritte, graffiti e incisioni e chiediti se si riconoscono ancora; anche quando si leggono bene, il riquadro mostra il punto messo peggio. Il terzo («sfaccettature») mostra le curve più spigolose. Il rapporto non dice se si sono rovinati, perché una scritta occupa poca superficie e resta dentro la tolleranza: lo vedi solo tu. Le sfaccettature leggere su una curva, viste così ingrandite, in stampa non si notano.
 
 ## 4. Decidere
 

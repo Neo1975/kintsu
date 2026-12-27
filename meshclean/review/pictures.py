@@ -39,9 +39,12 @@ MIN_BLOCKED = 0.05  # parte della zona ferma attorno ai fori da tenere che merit
 # Dettagli: lato delle caselle in cui si cerca dove la superficie è cambiata di più, e larghezza del riquadro, in lati massimi del modello.
 DETAIL_CELL = 1 / 30
 DETAIL_WIDTH = 1 / 7
-DETAIL_PLACES = 3
+# Quanti punti per ognuno dei due motivi: disegni persi, poi superfici sfaccettate.
+DETAIL_PLACES = {"lost": 2, "turned": 1}
 MIN_DETAIL_SAMPLES = 20
 MIN_TURN = 2.0  # sotto questi gradi in media non c'è nulla da vedere
+# Variazione delle normali, in gradi, sotto la quale un disegno è appena accennato: conta meno.
+FAINT = 8.0
 RED, BLUE, YELLOW, GOLD, INK = (np.array(color) / 255 for color in ((205, 30, 25), (30, 90, 215), (255, 205, 60), (245, 170, 0), (30, 40, 55)))
 
 
@@ -381,37 +384,49 @@ def hole_fates(holes: list[dict], view: dict | None) -> list[str]:
 
 
 def most_changed(changes: Changes) -> list[dict]:
-    """I punti in cui la riduzione delle facce ha cambiato di più il disegno della superficie, dal peggiore.
+    """I punti in cui la riduzione delle facce ha cambiato di più la superficie.
 
     Lo scostamento non basta: una scritta incisa può rovinarsi restando dentro la tolleranza. Contano le normali.
+    Prima i disegni persi, dove l'errore è grande rispetto a quanto la superficie varia lì: su un tubo, che gira
+    in tutte le direzioni, le stesse sfaccettature contano poco. Poi il punto con le normali più girate.
     """
     before, after = changes.before, changes.after
     points, picked = sample(before.vertices, before.faces)
     normals = before.normals[picked]
     squared, face, _ = after.tree.squared_distance(after.vertices, after.faces, points)
-    turn = np.degrees(np.arccos(np.clip((normals * after.normals[np.asarray(face).ravel()]).sum(axis=1), -1, 1)))
+    found = after.normals[np.asarray(face).ravel()]
+    turn = np.degrees(np.arccos(np.clip((normals * found).sum(axis=1), -1, 1)))
+    error = ((normals - found) ** 2).sum(axis=1)
     # Le zone riparate hanno le loro tavole.
     same = np.asarray(squared).ravel() <= changes.ignored_mm**2
-    points, normals, turn = points[same], normals[same], turn[same]
+    points, normals, turn, error = points[same], normals[same], turn[same], error[same]
     if not len(points):
         return []
     size = np.ptp(before.vertices, axis=0).max()
     cells = np.floor((points - points.min(axis=0)) / (DETAIL_CELL * size)).astype(np.int64)
     _, cell, count = np.unique(cells, axis=0, return_inverse=True, return_counts=True)
     cell = cell.ravel()
-    mean = np.where(count >= MIN_DETAIL_SAMPLES, np.bincount(cell, weights=turn) / count, 0)
+
+    def mean(values: np.ndarray) -> np.ndarray:
+        return np.bincount(cell, weights=values) / count
+
+    turned = np.where(count >= MIN_DETAIL_SAMPLES, mean(turn), 0)
+    variety = 1 - sum(mean(normals[:, axis]) ** 2 for axis in range(3))
+    scores = {"lost": np.where(turned >= MIN_TURN, mean(error) / (variety + np.radians(FAINT) ** 2), 0), "turned": turned}
     places = []
-    for index in np.argsort(-mean, kind="stable"):
-        if mean[index] < MIN_TURN or len(places) == DETAIL_PLACES:
-            break
-        mine = np.flatnonzero(cell == index)
-        center = crowded(points[mine], turn[mine] + 1e-9, DETAIL_CELL * size / 2)
-        if any(np.linalg.norm(center - place["center_mm"]) < DETAIL_WIDTH * size for place in places):
-            continue
-        some = mine[pick(len(mine), SAMPLES)]
-        sides, share = best_sides(before, points[some], normals[some])
-        if share >= MIN_SEEN:
-            places.append({"center_mm": center, "turned_deg": float(mean[index]), "toward": sides[0]})
+    for reason, wanted in DETAIL_PLACES.items():
+        for index in np.argsort(-scores[reason], kind="stable"):
+            if turned[index] < MIN_TURN or not wanted:
+                break
+            mine = np.flatnonzero(cell == index)
+            center = crowded(points[mine], turn[mine] + 1e-9, DETAIL_CELL * size / 2)
+            if any(np.linalg.norm(center - place["center_mm"]) < DETAIL_WIDTH * size for place in places):
+                continue
+            some = mine[pick(len(mine), SAMPLES)]
+            sides, share = best_sides(before, points[some], normals[some])
+            if share >= MIN_SEEN:
+                wanted -= 1
+                places.append({"center_mm": center, "reason": reason, "lost_ratio": float(scores["lost"][index]), "turned_deg": float(turned[index]), "toward": sides[0]})
     return places
 
 
@@ -422,7 +437,8 @@ def details_picture(changes: Changes, places: list[dict]) -> Image.Image:
     for index, place in enumerate(places, 1):
         close = View(place["center_mm"], place["toward"], DETAIL_WIDTH * size, TILE)
         whole = whole_view(changes.before, place["toward"], TILE)
-        rows[0].append(frame(label(ruler(Look(changes.before, whole).shade(), whole), f"Punto {index}"), whole, close))
+        title = f"Punto {index}: " + ("disegno perso?" if place["reason"] == "lost" else "sfaccettature")
+        rows[0].append(frame(label(ruler(Look(changes.before, whole).shade(), whole), title), whole, close))
         for row, solid, text in ((1, changes.before, "prima"), (2, changes.after, "dopo")):
             rows[row].append(label(ruler(Look(solid, close).shade(), close), f"Punto {index}, {text}"))
     return sheet("Dettagli: dove la riduzione delle facce ha cambiato maggiormente la superficie", rows)
@@ -498,7 +514,7 @@ def draw(folder: Path, show=lambda text: None) -> Path:
     data.write_json(out / "pictures.json", data.for_json({
         "model": scene["model"], "size_mm": scene["size_mm"], "min_gap_mm": gap_mm, "hole_limit_mm": settings["hole_limit"],
         "zones": listed, "holes": entries,
-        "details": [{"picture": "details.png", "center_mm": place["center_mm"].tolist(), "turned_deg": place["turned_deg"]} for place in places],
+        "details": [{"picture": "details.png", "center_mm": place["center_mm"].tolist(), **{key: place[key] for key in ("reason", "lost_ratio", "turned_deg")}} for place in places],
         # Falso se dopo l'ultima riparazione è stata cambiata qualche scelta: le immagini del risultato sono ancora quelle di prima.
         "up_to_date": result is None or list(data.applied_choices(original)) == [scene["applied"], scene["applied_zones"]],
         "zones_not_pictured": len(zones) - len(listed), "holes_not_pictured": len(remaining) - len(entries), "holes_gone_with_zones": len(holes) - len(remaining),
