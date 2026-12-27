@@ -140,7 +140,7 @@ Le scelte finiscono in `out\drago_choices.json`, lo stesso file della pagina. Un
 
 Il progetto contiene una skill per [Claude Code](https://code.claude.com/docs): Claude lancia il programma, guarda le immagini, sceglie che cosa unire, separare o tenere e controlla il risultato. Non tocca mai la geometria: scrive solo le scelte, che puoi rileggere e cambiare. Il programma funziona anche senza.
 
-Da **Miniforge Prompt**, nella cartella del progetto:
+Da **Miniforge Prompt**, o dal terminale su Mac e Linux, nella cartella del progetto:
 
 ```bat
 conda activate meshclean

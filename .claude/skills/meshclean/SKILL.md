@@ -21,23 +21,23 @@ Controlla che l'ambiente funzioni, dalla cartella del progetto:
 python -c "import openvdb, igl, manifold3d; print('ok')"
 ```
 
-Se non funziona prova con `conda run --no-capture-output -n meshclean python …` e, se va, usa quella forma in tutti i comandi. Se non va neanche così, chiedi all'utente di chiudere, aprire **Miniforge Prompt**, fare `conda activate meshclean` e rilanciare Claude Code da lì. L'installazione è nel `README.md`. Non installare pacchetti senza chiedere.
+Se non funziona prova con `conda run --no-capture-output -n meshclean python …` e, se va, usa quella forma in tutti i comandi. Se non va neanche così, chiedi all'utente di chiudere, aprire il terminale (su Windows **Miniforge Prompt**), fare `conda activate meshclean` e rilanciare Claude Code da lì. L'installazione è nel `README.md`. Non installare pacchetti senza chiedere.
 
 ## 2. Primo giro
 
 ```bash
-python -m meshclean "C:\percorso\drago.glb" --size 180 --pictures
+python -m meshclean "/percorso/drago.glb" --size 180 --pictures
 ```
 
-Per il filamento aggiungi `--process filament`, per la scultura `--target sculpt`. Le altre opzioni sono nella tabella del `README.md`: usa quelle che l'utente ha chiesto, senza aggiungerne di tue.
+I percorsi con la barra `/` vanno bene su Mac, Linux e Windows. Per il filamento aggiungi `--process filament`, per la scultura `--target sculpt`. Le altre opzioni sono nella tabella del `README.md`: usa quelle che l'utente ha chiesto, senza aggiungerne di tue.
 
-Può durare da mezzo minuto a più di dieci. Lancialo in background e aspetta che finisca, altrimenti il limite di tempo dei comandi lo interrompe. Se `out\<nome>_review` c'è già ed è di questo modello, con la stessa dimensione e lo stesso scopo, non ripetere il primo giro: bastano le immagini, con `python -m meshclean "out\drago_review" --pictures`.
+Può durare da mezzo minuto a più di dieci. Lancialo in background e aspetta che finisca, altrimenti il limite di tempo dei comandi lo interrompe. Se `out/<nome>_review` c'è già ed è di questo modello, con la stessa dimensione e lo stesso scopo, non ripetere il primo giro: bastano le immagini, con `python -m meshclean "out/drago_review" --pictures`.
 
-Se esiste già `out\<nome>_choices.json`, contiene scelte fatte prima, magari dall'utente nella pagina. Il programma le applica da solo. Rispettale: cambiane una solo se l'utente lo chiede.
+Se esiste già `out/<nome>_choices.json`, contiene scelte fatte prima, magari dall'utente nella pagina. Il programma le applica da solo. Rispettale: cambiane una solo se l'utente lo chiede.
 
 ## 3. Guardare
 
-Leggi `out\<nome>_pictures\pictures.json`, poi apri **tutte** le immagini che elenca. Prima capisci che cos'è il modello e quali parti ha, poi decidi sulle singole zone.
+Leggi `out/<nome>_pictures/pictures.json`, poi apri **tutte** le immagini che elenca. Prima capisci che cos'è il modello e quali parti ha, poi decidi sulle singole zone.
 
 **Tavole delle zone** (`zone_NN.png`). In alto dove si trova e che cosa è cambiato, in mezzo la stessa vista da vicino prima e dopo, in basso la stessa sezione prima e dopo. Rosso è materiale aggiunto, blu materiale tolto, giallo la zona. La sezione è il riquadro più sincero: fa vedere se tra le due superfici c'era una fessura cieca, un vuoto che passa da parte a parte o un semplice contatto. Un alone tenue lontano dalla fessura viene dalla riduzione delle facce: ignoralo. Se la zona è estesa, da vicino si vede solo il punto più cambiato: guarda anche il giallo e il rosso nella riga in alto.
 
@@ -75,7 +75,7 @@ Per i fori, la soglia automatica è solo la misura: fino a 1 mm si chiudono, gli
 Tutte le scelte in un comando solo, perché ognuno rifà la riparazione. Anche questo in background:
 
 ```bash
-python -m meshclean "out\drago_review" --choose zone5=join zone13=split hole36=keep hole51=close --pictures
+python -m meshclean "out/drago_review" --choose zone5=join zone13=split hole36=keep hole51=close --pictures
 ```
 
 Zone: `join`, `split`, `keep`, `auto`. Fori: `keep`, `close`, `auto`. `auto` annulla una scelta. I numeri sono quelli delle immagini e non cambiano finché la cartella `_review` è la stessa. La diagnosi non si ripete e i file finali vengono riscritti.
@@ -99,4 +99,4 @@ Racconta all'utente, in poche righe e nella sua lingua:
 - quello su cui non sei sicuro o che non è venuto bene, con il percorso dell'immagine;
 - gli avvisi del rapporto che contano per lui, per esempio pareti troppo sottili.
 
-Non dire che il modello è perfetto per la stampa: di' che cosa hai controllato. L'anteprima nello slicer resta da fare a lui. Se vuole cambiare una scelta può dirtelo, oppure aprire la pagina con `python -m meshclean "out\drago_review"`.
+Non dire che il modello è perfetto per la stampa: di' che cosa hai controllato. L'anteprima nello slicer resta da fare a lui. Se vuole cambiare una scelta può dirtelo, oppure aprire la pagina con `python -m meshclean "out/drago_review"`.
