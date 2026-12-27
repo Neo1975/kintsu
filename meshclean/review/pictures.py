@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from scipy.ndimage import binary_opening
+from scipy.ndimage import binary_opening, distance_transform_edt, median_filter, zoom
 from scipy.spatial import cKDTree
 
 from meshclean.core.deviation import sample
@@ -45,8 +45,10 @@ MIN_DETAIL_SAMPLES = 20
 MIN_TURN = 2.0  # sotto questi gradi in media non c'è nulla da vedere
 # Variazione delle normali, in gradi, sotto la quale un disegno è appena accennato: conta meno.
 FAINT = 8.0
-# Le pendenze si accentuano di tanto, prima e dopo allo stesso modo: un'incisione da 0,1 mm altrimenti non si distingue.
-RELIEF = 3.0
+# La profondità di un disegno si misura dalla superficie attorno: la mediana in un quadrato largo tanto, in larghezze del riquadro.
+RELIEF_AROUND = 0.25
+RELIEF_STEP = 4  # la mediana si calcola su un pixel ogni tanti
+RELIEF_RANGE_MM = (0.05, 0.5)  # profondità minima e massima per il colore pieno
 RED, BLUE, YELLOW, GOLD, INK = (np.array(color) / 255 for color in ((205, 30, 25), (30, 90, 215), (255, 205, 60), (245, 170, 0), (30, 40, 55)))
 
 
@@ -385,6 +387,16 @@ def hole_fates(holes: list[dict], view: dict | None) -> list[str]:
 # --- dettagli -----------------------------------------------------------------------------
 
 
+def middle_of(points: np.ndarray, weights: np.ndarray, center: np.ndarray, reach: float) -> np.ndarray:
+    """Sposta il centro verso il mezzo di ciò che pesa lì attorno: un disegno è più largo della casella in cui si trova."""
+    for _ in range(4):
+        near = np.linalg.norm(points - center, axis=1) < reach
+        if not weights[near].any():
+            break
+        center = np.average(points[near], axis=0, weights=weights[near])
+    return center
+
+
 def most_changed(changes: Changes) -> list[dict]:
     """I punti in cui la riduzione delle facce ha cambiato di più la superficie.
 
@@ -428,12 +440,66 @@ def most_changed(changes: Changes) -> list[dict]:
             sides, share = best_sides(before, points[some], normals[some])
             if share >= MIN_SEEN:
                 wanted -= 1
-                places.append({"center_mm": center, "reason": reason, "lost_ratio": float(scores["lost"][index]), "turned_deg": float(turned[index]), "toward": sides[0]})
+                if reason == "lost":
+                    center = middle_of(points, turn * (normals @ sides[0] > 0.7), center, DETAIL_WIDTH * size / 2)
+                places.append({"center_mm": center, "reason": reason, "turned_deg": float(turned[index]), "toward": sides[0]})
     return places
 
 
+class Relief:
+    """Quanto ogni punto visibile sporge dalla superficie attorno o vi rientra, in mm.
+
+    La luce inganna: poche sfaccettature quasi piatte fanno sembrare rovinato un disegno che ha ancora la sua profondità.
+    """
+
+    def __init__(self, look: Look):
+        self.view = look.view
+        pixels = self.pixels(look.points)
+        height = np.full(self.view.size[::-1], np.nan)
+        height[pixels] = 0
+        self.seen = np.isfinite(height)
+        # Si misura lungo la normale della faccia al centro: vista di sbieco, la sua pendenza sembrerebbe profondità.
+        facing = look.normals[self.middle()[pixels] & (look.normals @ self.view.toward > 0.5)]
+        ahead = unit(np.median(facing, axis=0)) if len(facing) else self.view.toward
+        height[pixels] = (look.points - self.view.center) @ ahead
+        if self.seen.any():
+            height = height[tuple(distance_transform_edt(~self.seen, return_distances=False, return_indices=True))]
+            coarse = height[::RELIEF_STEP, ::RELIEF_STEP]
+            around = median_filter(coarse, int(RELIEF_AROUND * coarse.shape[1]) | 1, mode="nearest")
+            height = height - zoom(around, np.array(height.shape) / around.shape, order=1, mode="nearest", grid_mode=True)
+        self.height = height
+
+    def pixels(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        column, row = np.clip(self.view.project(points).astype(np.int64), 0, np.array(self.view.size) - 1).T
+        return row, column
+
+    def middle(self) -> np.ndarray:
+        """Pixel visibili nella metà centrale del riquadro: ai lati possono esserci altre parti."""
+        rows, columns = (slice(side // 4, side - side // 4) for side in self.seen.shape)
+        inside = np.zeros_like(self.seen)
+        inside[rows, columns] = self.seen[rows, columns]
+        return inside
+
+    def full_mm(self) -> float:
+        """Profondità da colorare in pieno."""
+        values = abs(self.height[self.middle()])
+        return float(np.clip(np.percentile(values, 90), *RELIEF_RANGE_MM)) if len(values) else RELIEF_RANGE_MM[1]
+
+    def painter(self, full_mm: float):
+        def paint(points):
+            height = self.height[self.pixels(points)]
+            return np.where(height[:, None] < 0, INK, np.ones(3)), np.minimum(abs(height) / full_mm, 1) * 0.85
+        return paint
+
+    def kept(self, after: "Relief", full_mm: float) -> float:
+        """Quanta parte del disegno si ritrova dopo: 1 se la profondità è la stessa ovunque. I salti tra una parte e l'altra non contano."""
+        both = self.middle() & after.seen & (abs(self.height) < 1.5 * full_mm)
+        first, second = (np.clip(relief.height[both], -full_mm, full_mm) for relief in (self, after))
+        return float(1 - abs(first - second).sum() / max(abs(first).sum(), np.finfo(float).tiny))
+
+
 def details_picture(changes: Changes, places: list[dict]) -> Image.Image:
-    """Una colonna per punto: dove si trova, com'era e com'è."""
+    """Una colonna per punto: dove si trova, com'era e com'è. Aggiunge ai disegni la profondità e quanta parte ne resta."""
     rows = [[], [], []]
     size = np.ptp(changes.before.vertices, axis=0).max()
     for index, place in enumerate(places, 1):
@@ -441,9 +507,17 @@ def details_picture(changes: Changes, places: list[dict]) -> Image.Image:
         whole = whole_view(changes.before, place["toward"], TILE)
         title = f"Punto {index}: " + ("disegno perso?" if place["reason"] == "lost" else "sfaccettature")
         rows[0].append(frame(label(ruler(Look(changes.before, whole).shade(), whole), title), whole, close))
-        for row, solid, text in ((1, changes.before, "prima"), (2, changes.after, "dopo")):
-            rows[row].append(label(ruler(Look(solid, close).shade(relief=RELIEF), close), f"Punto {index}, {text}"))
-    return sheet("Dettagli: dove la riduzione delle facce ha cambiato maggiormente la superficie. Da vicino il rilievo appare accentuato", rows)
+        looks = [Look(solid, close) for solid in (changes.before, changes.after)]
+        paints, note = (None, None), ""
+        if place["reason"] == "lost":
+            reliefs = [Relief(look) for look in looks]
+            full_mm = reliefs[0].full_mm()
+            paints = [relief.painter(full_mm) for relief in reliefs]
+            place |= {"depth_mm": full_mm, "kept_ratio": reliefs[0].kept(reliefs[1], full_mm)}
+            note = f": scuro = {full_mm:.2f} mm in dentro".replace(".", ",")
+        for row, look, paint, text in zip(rows[1:], looks, paints, ("prima", "dopo")):
+            row.append(label(ruler(look.shade(paint), close), f"Punto {index}, {text}{note}"))
+    return sheet("Dettagli: dove la riduzione delle facce ha cambiato maggiormente la superficie", rows)
 
 
 # --- cartella -----------------------------------------------------------------------------
@@ -516,7 +590,7 @@ def draw(folder: Path, show=lambda text: None) -> Path:
     data.write_json(out / "pictures.json", data.for_json({
         "model": scene["model"], "size_mm": scene["size_mm"], "min_gap_mm": gap_mm, "hole_limit_mm": settings["hole_limit"],
         "zones": listed, "holes": entries,
-        "details": [{"picture": "details.png", "center_mm": place["center_mm"].tolist(), **{key: place[key] for key in ("reason", "lost_ratio", "turned_deg")}} for place in places],
+        "details": [{"picture": "details.png", "center_mm": place["center_mm"].tolist(), **{key: place[key] for key in ("reason", "turned_deg", "depth_mm", "kept_ratio") if key in place}} for place in places],
         # Falso se dopo l'ultima riparazione è stata cambiata qualche scelta: le immagini del risultato sono ancora quelle di prima.
         "up_to_date": result is None or list(data.applied_choices(original)) == [scene["applied"], scene["applied_zones"]],
         "zones_not_pictured": len(zones) - len(listed), "holes_not_pictured": len(remaining) - len(entries), "holes_gone_with_zones": len(holes) - len(remaining),

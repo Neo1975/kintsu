@@ -45,12 +45,24 @@ class RenderTest(unittest.TestCase):
         # Attraverso il foro si vede lo sfondo.
         self.assertEqual(tuple(image[through[1], through[0]]), tuple(image[0, 0]))
 
-    def test_relief_makes_a_faint_drawing_stand_out(self):
-        look = Look(Solid(relief_plate(top=lambda x, y: engraving(x, y) / 5)), View([32, 23, 4], [0, 0, 1], 14, SIZE))
-        plain, strong = (np.asarray(look.shade(relief=relief)).astype(int)[:, :, 0] for relief in (1, 3))
-        self.assertGreater(np.ptp(strong), 2 * np.ptp(plain))
-        # Dove la superficie è piatta la luce non cambia.
-        self.assertEqual(strong[5, 5], plain[5, 5])
+    def test_relief_is_the_depth_of_a_drawing(self):
+        def groove(x, y):
+            return -0.2 * ((abs(x - 20) < 1) & (abs(y - 15) < 5))
+
+        def relief(top):
+            # Vista di sbieco: la pendenza della faccia non deve sembrare profondità.
+            return pictures.Relief(Look(Solid(relief_plate(top=top)), View([20, 15, 4], [0.2, 0, 1], 16, SIZE)))
+
+        drawn, half, lost = relief(groove), relief(lambda x, y: groove(x, y) / 2), relief(None)
+        full_mm = drawn.full_mm()
+        self.assertAlmostEqual(full_mm, 0.2, delta=0.02)
+        color, weight = drawn.painter(full_mm)(np.array([[20, 15, 3.8], [25, 15, 4.0]]))
+        self.assertGreater(weight[0], 0.7)
+        self.assertLess(weight[1], 0.1)
+        self.assertLess(color[0].max(), 0.5)
+        self.assertEqual(drawn.kept(drawn, full_mm), 1)
+        self.assertAlmostEqual(drawn.kept(half, full_mm), 0.5, delta=0.1)
+        self.assertLess(drawn.kept(lost, full_mm), 0.1)
 
     def test_the_way_through_a_hole_is_its_axis(self):
         turn = np.linspace(0, 2 * np.pi, 20, endpoint=False)
@@ -107,6 +119,7 @@ class DetailsTest(unittest.TestCase):
             self.assertEqual(main([str(folder / "lastra.stl"), "--size", "40", "--quality", "draft", "-o", name, "--pictures"]), 0)
             found = json.loads((folder / "lastra_pictures" / "pictures.json").read_text(encoding="utf-8"))["details"]
             self.assertGreater(len(found), 0)
+            self.assertTrue({"depth_mm", "kept_ratio"} <= set(found[0]))
             with Image.open(folder / "lastra_pictures" / found[0]["picture"]) as image:
                 self.assertLess(max(image.size), 1600)
             # Senza ridurre le facce non cambia nulla: la tavola di prima sparisce.

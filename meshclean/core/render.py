@@ -70,11 +70,8 @@ class Look:
         level = level.reshape(self.high, self.wide)
         self.lines = (maximum_filter(level, 3) - minimum_filter(level, 3) > EDGE * view.pixel_mm).ravel()
 
-    def shade(self, paint: Callable | None = None, relief: float = 1.0) -> Image.Image:
-        """Vista ombreggiata. paint riceve i punti visibili e restituisce un colore e quanto pesa per ognuno.
-
-        relief moltiplica le pendenze viste di fronte, solo per la luce: un'incisione bassa diventa leggibile.
-        """
+    def shade(self, paint: Callable | None = None) -> Image.Image:
+        """Vista ombreggiata. paint riceve i punti visibili e restituisce un colore e quanto pesa per ognuno."""
         view, seen, normals = self.view, self.seen, self.normals
         cut = normals @ view.toward < 0  # il raggio è partito dal materiale e ne esce
         base = np.where(cut[:, None], INSIDE, MATERIAL)
@@ -88,10 +85,6 @@ class Look:
             found = spread[row // SHARP, column // SHARP]
             base = np.where(cut[:, None], base, base * (1 - found[:, 3:]) + found[:, :3])
         # Una luce dall'alto a sinistra e una più debole da destra.
-        if relief != 1:
-            ahead = np.outer(normals @ view.toward, view.toward)
-            normals = ahead + relief * (normals - ahead)
-            normals /= np.linalg.norm(normals, axis=1)[:, None]
         lamps = unit(0.6 * view.toward + 0.7 * view.up - 0.6 * view.right), unit(0.5 * view.toward + 0.9 * view.right)
         light = np.where(cut, 0.95, 0.4 + 0.52 * np.clip(normals @ lamps[0], 0, 1) + 0.22 * np.clip(normals @ lamps[1], 0, 1))
         image = np.tile(BACKGROUND, (self.wide * self.high, 1))
