@@ -31,6 +31,22 @@ def drilled_plate(holes, size=(30, 12, 3), voxel=0.1):
     return from_distance(distance, -half, half, voxel)
 
 
+def relief_plate(top=None, bottom=None, size=(40, 30, 4), step=0.25):
+    """Lastra appoggiata a quota zero. top e bottom ricevono x e y e danno il rilievo da aggiungere alle due facce."""
+    x, y = np.meshgrid(*(np.arange(0, side + step / 2, step) for side in size[:2]))
+    rows, columns = x.shape
+    node = np.arange(x.size).reshape(x.shape)
+    a, b, c, d = (part.ravel() for part in (node[:-1, :-1], node[:-1, 1:], node[1:, 1:], node[1:, :-1]))
+    upper = np.concatenate([np.column_stack([a, b, c]), np.column_stack([a, c, d])])
+    edge = np.concatenate([node[0, :-1], node[:-1, -1], node[-1, :0:-1], node[:0:-1, 0]])
+    after = np.roll(edge, -1)
+    count = rows * columns
+    walls = np.concatenate([np.column_stack([edge + count, after + count, after]), np.column_stack([edge + count, after, edge])])
+    heights = [level + (relief(x, y) if relief else 0 * x) for level, relief in ((size[2], top), (0, bottom))]
+    points = np.concatenate([np.column_stack([x.ravel(), y.ravel(), z.ravel()]) for z in heights])
+    return trimesh.Trimesh(points, np.concatenate([upper, upper[:, ::-1] + count, walls]), process=False)
+
+
 def ball_with_handles(voxel=0.12):
     """Sfera con un ponte da 0,6 mm, un tunnel curvo da 0,7 mm e un anello interrotto per 0,1 mm.
 

@@ -69,7 +69,7 @@ I risultati sono `out\drago_report.json` e `out\drago_repaired.stl`, oppure `out
 | `--target` | `print` (predefinito) o `sculpt`: vedi [Scultura](#scultura) |
 | `--diagnose` | solo diagnosi e rapporto |
 | `--review` | alla fine apre la pagina di revisione nel browser |
-| `--pictures` | salva le immagini delle zone e dei fori da controllare: vedi [Immagini da controllare](#immagini-da-controllare) |
+| `--pictures` | salva le immagini delle zone, dei fori e dei dettagli da controllare: vedi [Immagini da controllare](#immagini-da-controllare) |
 | `--choose` | solo con una cartella `_review`: scrive le scelte con i numeri delle immagini e rifà la riparazione. Zone: `zone5=join`, `split`, `keep` o `auto`. Fori: `hole36=keep`, `close` o `auto` |
 | `--process` | `resin` (predefinito) o `filament`: spessore minimo segnalato, 0,6 o 1,0 mm, e vuoto minimo tra due superfici, 0,3 o 0,5 mm |
 | `--min-thickness` | lo spessore minimo in mm, al posto di `--process` |
@@ -124,7 +124,8 @@ python -m meshclean out\drago_review --pictures
 
 - **`zone_01.png`** e simili, una per ogni zona da guardare tra le [superfici che si toccano a tratti](#superfici-che-si-toccano-a-tratti), più quelle su cui hai fatto una scelta. Mostra dove si trova la zona, com'era e com'è da vicino, e la stessa sezione prima e dopo. Rosso è materiale aggiunto, blu materiale tolto; un alone tenue viene di solito dalla riduzione delle facce.
 - **`holes_01.png`** e simili: i fori passanti del modello originale, dodici per immagine, dal più piccolo. Nell'angolo di ogni riquadro un punto rosso dice dove si trova il foro. L'anello è rosso se il foro viene chiuso, blu se viene tenuto, giallo se era da tenere ma è sparito con la correzione di una zona: se era voluto, segnalo con «Tieni» nella pagina. I forellini spariti con le zone non ci sono. Le immagini di fori sono al massimo dieci.
-- **`pictures.json`** elenca zone e fori con numero, misure, posizione, scelta attuale e nome dell'immagine.
+- **`details.png`**: i tre punti in cui la riduzione delle facce ha cambiato maggiormente la superficie, prima e dopo. Serve a controllare scritte, incisioni e curve. Non c'è per la scultura, né se non è cambiato nulla di visibile.
+- **`pictures.json`** elenca zone, fori e dettagli con numero, misure, posizione, scelta attuale e nome dell'immagine.
 
 Dove un particolare è coperto, la vista taglia ciò che sta davanti: in arancione si vede l'interno del materiale. Le immagini non cambiano né il modello né le scelte. A ogni esecuzione sostituiscono quelle precedenti.
 
@@ -200,15 +201,19 @@ python -m meshclean "C:\percorso\drago.glb" --size 180 --flatten planes --review
 
 La stessa mappa a colori è salvata in `out\drago_flatten.ply`, che si apre con qualunque visualizzatore 3D. I colori sono pieni da metà del limite in su. Dopo la spianatura gli spessori vengono ricontrollati; la tolleranza della decimazione vale rispetto alla superficie spianata.
 
+**Base d'appoggio.** Per la stampa il programma misura quanta parte della base entra nel primo strato. Lo slicer taglia ogni strato a metà altezza: con un primo strato da 0,2 mm, dove la base sta più di 0,1 mm sopra il punto più basso non viene stampato nulla. A filamento, sotto l'80% c'è un avviso. Se la base dovrebbe essere piana usa `--flatten planes`. Se sono piedi o suole, è più semplice abbassare il modello nello slicer di quanto dice l'avviso, di solito 0,1-0,2 mm: si perde solo quel velo di materiale.
+
 ## Decimazione
 
 Alla fine le facce vengono ridotte al minimo che rispetta la tolleranza:
 
 | Qualità | Resina | Filamento |
 | --- | --- | --- |
-| `draft` | 0,10 mm | 0,30 mm |
-| `standard` | 0,05 mm | 0,15 mm |
-| `detailed` | 0,02 mm | 0,10 mm |
+| `draft` | 0,10 mm | 0,10 mm |
+| `standard` | 0,05 mm | 0,05 mm |
+| `detailed` | 0,02 mm | 0,02 mm |
+
+Una scritta incisa può rovinarsi anche restando entro la tolleranza, perché occupa pochissima superficie. Le [immagini](#immagini-da-controllare) mostrano prima e dopo i punti più cambiati: se lì si perde qualcosa, rilancia con `--quality detailed`.
 
 Lo scostamento si misura su 200.000 punti per verso, dal risultato all'originale e viceversa. Un tentativo è buono se:
 

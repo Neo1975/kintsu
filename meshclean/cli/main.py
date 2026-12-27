@@ -56,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-thickness", type=positive_mm, metavar="MM", help="segnala le pareti più sottili di così (predefinito: 0,6 a resina, 1 a filamento)")
     parser.add_argument("--diagnose", action="store_true", help="solo diagnosi e rapporto, senza riparazione né altri file")
     parser.add_argument("--review", action="store_true", help="alla fine apre nel browser la pagina per rivedere i fori")
-    parser.add_argument("--pictures", action="store_true", help="salva le immagini delle zone e dei fori da controllare. Con una cartella _review le rifà senza ripetere la riparazione")
+    parser.add_argument("--pictures", action="store_true", help="salva le immagini delle zone, dei fori e dei dettagli da controllare. Con una cartella _review le rifà senza ripetere la riparazione")
     parser.add_argument("--choose", type=numbered_choice, nargs="+", default=[], metavar="N=SCELTA", help="solo con una cartella _review: salva le scelte e rifà la riparazione. I numeri sono quelli delle immagini: zone3=join, split, keep o auto; hole12=keep, close o auto")
     parser.add_argument("--format", choices=["stl", "3mf"], help="formato del file da stampare (predefinito: stl)")
     parser.add_argument("--quads", type=face_count, metavar="N", help=f"numero massimo di facce della base a quad per la scultura (predefinito: {MAX_QUADS})")

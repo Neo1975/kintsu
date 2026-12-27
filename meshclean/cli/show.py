@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from meshclean.core.footing import ENOUGH
+
 MAX_SHOWN_WIDE_HOLES = 10
 MAX_SHOWN_BENT = 5
 MAX_SHOWN_FILLED = 5
@@ -12,6 +14,8 @@ MAX_SHOWN_SEAMS = 10
 MAX_SHOWN_PIECES = 3
 # Parte di una zona ferma attorno ai fori da tenere che merita di essere detta.
 MIN_BLOCKED = 0.05
+# Se le facce sotto il modello sono meno di così, in mm2, non è una base: il modello va comunque sui supporti.
+MIN_BASE_MM2 = 50
 CHOICE_NAMES = {"keep": "lasciare com'è", "join": "unire", "split": "separare"}
 # Un buco è ampio se il suo tappo supera questa quota della superficie.
 MIN_WIDE_CAP = 1e-3
@@ -227,6 +231,27 @@ def pieces_warning(info: dict) -> str | None:
         others = [f"uno lungo {max(piece['size_mm']):.0f} mm attorno a {point(piece['center_mm'])}" for piece in info["largest_components"][1 : 1 + MAX_SHOWN_PIECES]]
         text += f" Oltre al più grande: {'; '.join(others)}{'; e altri' if pieces > 1 + MAX_SHOWN_PIECES else ''}."
     return text + " Se devono essere attaccati, vanno uniti nel modello."
+
+
+def show_footing(base: dict) -> None:
+    """Quanto della base entra nel primo strato."""
+    about = f"{base['area_mm2'] / 100:.1f} cm2, il {base['first_layer_ratio']:.0%} entra in un primo strato da {base['first_layer_mm']:g} mm"
+    print(f"  base d'appoggio        {about if base['area_mm2'] else 'nessuna faccia piana sotto il modello'}")
+
+
+def footing_warning(base: dict, flattened: str | None) -> str | None:
+    """Avverte se la base ondeggia: dove sta più su del primo strato, il pezzo non aderisce al piano."""
+    if base["area_mm2"] < MIN_BASE_MM2 or base["first_layer_ratio"] >= ENOUGH:
+        return None
+    advice = "" if flattened else " Se dovrebbe essere piana, rilancia con --flatten planes."
+    if base["sink_mm"]:
+        advice += f" Nello slicer puoi abbassare il modello di {base['sink_mm']:g} mm sotto il piano: così entra il {base['sunk_ratio']:.0%}."
+    else:
+        advice += " Nello slicer servono supporti o un raft."
+    return (
+        f"la base non poggia bene: in un primo strato da {base['first_layer_mm']:g} mm entra solo il {base['first_layer_ratio']:.0%} "
+        f"dei suoi {base['area_mm2'] / 100:.1f} cm2, e può staccarsi dal piano.{advice}"
+    )
 
 
 def hole_warnings(info: dict) -> list[str]:

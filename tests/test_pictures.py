@@ -13,7 +13,7 @@ from meshclean.cli.main import main
 from meshclean.core.render import SHARP, Look, View, section
 from meshclean.core.seam import Solid
 from meshclean.review import data, pictures
-from tests.shapes import drilled_plate, touching_blocks
+from tests.shapes import drilled_plate, relief_plate, touching_blocks
 
 SIZE = (240, 160)
 
@@ -51,6 +51,40 @@ class RenderTest(unittest.TestCase):
         sides, share = pictures.best_sides(self.plate, loop, likes=np.array([0, 0, 1.0]))
         self.assertGreater(abs(sides[0][2]), 0.95)
         self.assertEqual(share, 1)
+
+
+def engraving(x, y):
+    """Righe incise 0,3 mm in un angolo di 8 x 6 mm, meno dell'1% della superficie."""
+    inside = (x > 28) & (x < 36) & (y > 20) & (y < 26)
+    return -0.15 * inside * (1 - np.cos(2 * np.pi * (x - 28)))
+
+
+class DetailsTest(unittest.TestCase):
+    def test_a_lost_engraving_comes_first(self):
+        engraved, plain = (Solid(relief_plate(top=top)) for top in (engraving, None))
+        # 0,3 mm è entro il rumore ammesso qui, quindi non conta come riparazione.
+        first = pictures.most_changed(pictures.Changes(engraved, plain, 0.35, 0.5))[0]
+        self.assertTrue((abs(first["center_mm"] - [32, 23, 4]) < [5, 4, 0.5]).all(), first)
+        self.assertGreater(first["toward"][2], 0.7)
+        self.assertEqual(pictures.most_changed(pictures.Changes(engraved, engraved, 0.35, 0.5)), [])
+
+    def test_repaired_places_are_left_to_their_pictures(self):
+        engraved, plain = (Solid(relief_plate(top=top)) for top in (engraving, None))
+        places = pictures.most_changed(pictures.Changes(engraved, plain, 0.0, 0.1))
+        self.assertEqual([place for place in places if place["turned_deg"] > 20], [])
+
+    def test_picture_and_list(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            relief_plate(top=engraving).export(folder / "lastra.stl")
+            self.assertEqual(main([str(folder / "lastra.stl"), "--size", "40", "--quality", "draft", "-o", name, "--pictures"]), 0)
+            found = json.loads((folder / "lastra_pictures" / "pictures.json").read_text(encoding="utf-8"))["details"]
+            self.assertGreater(len(found), 0)
+            with Image.open(folder / "lastra_pictures" / found[0]["picture"]) as image:
+                self.assertLess(max(image.size), 1600)
+            # Senza ridurre le facce non cambia nulla: la tavola di prima sparisce.
+            self.assertEqual(main([str(folder / "lastra.stl"), "--size", "40", "--no-decimate", "-o", name, "--pictures"]), 0)
+            self.assertFalse((folder / "lastra_pictures" / "details.png").exists())
 
 
 class PicturesTest(unittest.TestCase):

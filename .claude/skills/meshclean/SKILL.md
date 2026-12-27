@@ -29,7 +29,7 @@ Se non funziona prova con `conda run --no-capture-output -n meshclean python …
 python -m meshclean "/percorso/drago.glb" --size 180 --pictures
 ```
 
-I percorsi con la barra `/` vanno bene su Mac, Linux e Windows. Per il filamento aggiungi `--process filament`, per la scultura `--target sculpt`. Le altre opzioni sono nella tabella del `README.md`: usa quelle che l'utente ha chiesto, senza aggiungerne di tue.
+I percorsi con la barra `/` vanno bene su Mac, Linux e Windows. Per il filamento aggiungi `--process filament`, per la scultura `--target sculpt`. Le altre opzioni sono nella tabella del `README.md`: al primo giro usa solo quelle che l'utente ha chiesto.
 
 Può durare da mezzo minuto a più di dieci. Lancialo in background e aspetta che finisca, altrimenti il limite di tempo dei comandi lo interrompe. Se `out/<nome>_review` c'è già ed è di questo modello, con la stessa dimensione e lo stesso scopo, non ripetere il primo giro: bastano le immagini, con `python -m meshclean "out/drago_review" --pictures`.
 
@@ -42,6 +42,8 @@ Leggi `out/<nome>_pictures/pictures.json`, poi apri **tutte** le immagini che el
 **Tavole delle zone** (`zone_NN.png`). In alto dove si trova e che cosa è cambiato, in mezzo la stessa vista da vicino prima e dopo, in basso la stessa sezione prima e dopo. Rosso è materiale aggiunto, blu materiale tolto, giallo la zona. La sezione è il riquadro più sincero: fa vedere se tra le due superfici c'era una fessura cieca, un vuoto che passa da parte a parte o un semplice contatto. Un alone tenue lontano dalla fessura viene dalla riduzione delle facce: ignoralo. Se la zona è estesa, da vicino si vede solo il punto più cambiato: guarda anche il giallo e il rosso nella riga in alto.
 
 **Tavole dei fori** (`holes_NN.png`). Ogni riquadro ha il foro visto lungo il suo asse e, nell'angolo, il modello intero con un punto rosso. Guarda sempre il punto: lo stesso forellino è un difetto tra due superfici e un dettaglio voluto in una treccia. Anello rosso: verrà chiuso. Blu: resta. Giallo: era largo ed è sparito correggendo una zona.
+
+**Tavola dei dettagli** (`details.png`). I tre punti in cui la riduzione delle facce ha cambiato maggiormente la superficie: dove si trovano, com'erano e come sono. Cerca scritte, incisioni, rivetti, tubi, ciocche. Il rapporto non dice se si sono rovinati, perché una scritta occupa poca superficie e resta dentro la tolleranza: lo vedi solo tu. Le sfaccettature leggere su una curva, viste così ingrandite, in stampa non si notano.
 
 ## 4. Decidere
 
@@ -70,6 +72,11 @@ Per i fori, la soglia automatica è solo la misura: fino a 1 mm si chiudono, gli
 
 **Quando non sai, chiedi.** Il caso tipico è un vuoto che può essere voluto o no: solo l'utente sa che cosa aveva in mente. Fai una domanda sola con tutti i dubbi, e per ognuno di' che cosa vedi, che cosa faresti e il percorso dell'immagine. Intanto applica le scelte sicure.
 
+**Dettagli e base** non si correggono con le scelte ma con due opzioni:
+
+- Un dettaglio che si leggeva e ora non si legge più: `--quality detailed`. Conserva di più e cambia solo il numero di facce, quindi usala senza chiedere e dillo alla fine.
+- La base: in `<nome>_report.json`, `result.base.first_layer_ratio` è la parte che entra nel primo strato, e a filamento sotto 0,8 c'è un avviso. Se il pezzo dovrebbe avere una base piana, proponi `--flatten planes`. Sposta la superficie, al massimo di 0,2 mm, anche nelle altre zone piane: **serve il sì dell'utente**. Se invece poggia su piedi, suole o ruote, spianare di solito non basta. Riferisci all'utente di quanto può abbassare il modello sotto il piano nello slicer: è scritto nell'avviso e in `result.base.sink_mm`.
+
 ## 5. Applicare
 
 Tutte le scelte in un comando solo, perché ognuno rifà la riparazione. Anche questo in background:
@@ -80,12 +87,19 @@ python -m meshclean "out/drago_review" --choose zone5=join zone13=split hole36=k
 
 Zone: `join`, `split`, `keep`, `auto`. Fori: `keep`, `close`, `auto`. `auto` annulla una scelta. I numeri sono quelli delle immagini e non cambiano finché la cartella `_review` è la stessa. La diagnosi non si ripete e i file finali vengono riscritti.
 
+Le opzioni invece valgono solo ripartendo dal file del modello: con una cartella `_review` vengono ignorate. Se ti servono `--quality` o `--flatten`, prima salva le scelte con `--choose`, poi rilancia il comando del primo giro con le opzioni in più: le scelte si riprendono da sole. Metti insieme tutte le opzioni, perché si rifà anche la diagnosi:
+
+```bash
+python -m meshclean "/percorso/drago.glb" --size 180 --process filament --quality detailed --flatten planes --pictures
+```
+
 ## 6. Verificare
 
 Una scelta è un tentativo, non una garanzia: `join` riempie solo i vuoti stretti, e un `split` può lasciare la zona peggio di prima. Riapri le tavole delle zone che hai cambiato e confronta con prima:
 
 - in `pictures.json`, `done` dice se la zona è stata cambiata e `holes_after` quanti fori restano attorno; `blocked` è la parte della zona rimasta ferma per non chiudere un foro da tenere; `now` dice se un foro è `open`, `closed` o `gone`. Un foro da tenere che risulta `gone` è stato chiuso da una zona vicina;
 - in `<nome>_report.json`, `result.components` è il numero di pezzi: se è aumentato, uno `split` ha staccato qualcosa;
+- `details.png`: se hai cambiato la qualità o la spianatura, controlla che i dettagli siano tornati leggibili e che un'incisione bassa non sia stata spianata;
 - `warnings`, sempre nel rapporto. Il più importante è quello sui **pezzi staccati**: un'ala o uno zaino che sembrano attaccati, ma sono sospesi a mezzo millimetro dal corpo, in stampa si separano. `join` aiuta solo se lì c'è una zona; altrimenti va corretto nel programma di modellazione, quindi dillo all'utente in cima al resoconto.
 
 Se una scelta ha peggiorato le cose, rimettila su `auto`. **Al massimo tre giri** di `--choose`, il primo compreso: se dopo una zona non è ancora a posto, il programma lì non ci arriva, e altri tentativi fanno solo perdere tempo. Dillo all'utente e lascia la versione migliore.
@@ -97,6 +111,6 @@ Racconta all'utente, in poche righe e nella sua lingua:
 - i file pronti e dove sono;
 - le scelte che hai fatto, una per riga, con il motivo: «zona 5, unita: la treccia sfiorava il copricapo e lasciava 33 forellini»;
 - quello su cui non sei sicuro o che non è venuto bene, con il percorso dell'immagine;
-- gli avvisi del rapporto che contano per lui, per esempio pareti troppo sottili.
+- gli avvisi del rapporto che contano per lui, per esempio pareti troppo sottili o una base che non poggia bene.
 
 Non dire che il modello è perfetto per la stampa: di' che cosa hai controllato. L'anteprima nello slicer resta da fare a lui. Se vuole cambiare una scelta può dirtelo, oppure aprire la pagina con `python -m meshclean "out/drago_review"`.

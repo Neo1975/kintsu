@@ -1,4 +1,4 @@
-"""Immagini delle zone e dei fori da controllare, dalla cartella della pagina di revisione.
+"""Immagini delle zone, dei fori e dei dettagli da controllare, dalla cartella della pagina di revisione.
 
 Servono a decidere senza aprire la pagina: a chi guarda, o a Claude. Qui non si cambia nulla del modello né delle scelte.
 """
@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import binary_opening
 from scipy.spatial import cKDTree
 
+from meshclean.core.deviation import sample
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.holes import match_by_place
 from meshclean.core.render import SHARP, Look, View, picture, section, unit
@@ -35,6 +36,12 @@ SAMPLES = 250
 # Sotto questa quota di punti visibili da fuori si taglia via ciò che sta davanti.
 MIN_SEEN = 0.1
 MIN_BLOCKED = 0.05  # parte della zona ferma attorno ai fori da tenere che merita di essere detta
+# Dettagli: lato delle caselle in cui si cerca dove la superficie è cambiata di più, e larghezza del riquadro, in lati massimi del modello.
+DETAIL_CELL = 1 / 30
+DETAIL_WIDTH = 1 / 7
+DETAIL_PLACES = 3
+MIN_DETAIL_SAMPLES = 20
+MIN_TURN = 2.0  # sotto questi gradi in media non c'è nulla da vedere
 RED, BLUE, YELLOW, GOLD, INK = (np.array(color) / 255 for color in ((205, 30, 25), (30, 90, 215), (255, 205, 60), (245, 170, 0), (30, 40, 55)))
 
 
@@ -370,6 +377,57 @@ def hole_fates(holes: list[dict], view: dict | None) -> list[str]:
     return [fates.get(index, "gone") for index in range(len(holes))]
 
 
+# --- dettagli -----------------------------------------------------------------------------
+
+
+def most_changed(changes: Changes) -> list[dict]:
+    """I punti in cui la riduzione delle facce ha cambiato di più il disegno della superficie, dal peggiore.
+
+    Lo scostamento non basta: una scritta incisa può rovinarsi restando dentro la tolleranza. Contano le normali.
+    """
+    before, after = changes.before, changes.after
+    points, picked = sample(before.vertices, before.faces)
+    normals = before.normals[picked]
+    squared, face, _ = after.tree.squared_distance(after.vertices, after.faces, points)
+    turn = np.degrees(np.arccos(np.clip((normals * after.normals[np.asarray(face).ravel()]).sum(axis=1), -1, 1)))
+    # Le zone riparate hanno le loro tavole.
+    same = np.asarray(squared).ravel() <= changes.ignored_mm**2
+    points, normals, turn = points[same], normals[same], turn[same]
+    if not len(points):
+        return []
+    size = np.ptp(before.vertices, axis=0).max()
+    cells = np.floor((points - points.min(axis=0)) / (DETAIL_CELL * size)).astype(np.int64)
+    _, cell, count = np.unique(cells, axis=0, return_inverse=True, return_counts=True)
+    cell = cell.ravel()
+    mean = np.where(count >= MIN_DETAIL_SAMPLES, np.bincount(cell, weights=turn) / count, 0)
+    places = []
+    for index in np.argsort(-mean, kind="stable"):
+        if mean[index] < MIN_TURN or len(places) == DETAIL_PLACES:
+            break
+        mine = np.flatnonzero(cell == index)
+        center = crowded(points[mine], turn[mine] + 1e-9, DETAIL_CELL * size / 2)
+        if any(np.linalg.norm(center - place["center_mm"]) < DETAIL_WIDTH * size for place in places):
+            continue
+        some = mine[pick(len(mine), SAMPLES)]
+        sides, share = best_sides(before, points[some], normals[some])
+        if share >= MIN_SEEN:
+            places.append({"center_mm": center, "turned_deg": float(mean[index]), "toward": sides[0]})
+    return places
+
+
+def details_picture(changes: Changes, places: list[dict]) -> Image.Image:
+    """Una colonna per punto: dove si trova, com'era e com'è."""
+    rows = [[], [], []]
+    size = np.ptp(changes.before.vertices, axis=0).max()
+    for index, place in enumerate(places, 1):
+        close = View(place["center_mm"], place["toward"], DETAIL_WIDTH * size, TILE)
+        whole = whole_view(changes.before, place["toward"], TILE)
+        rows[0].append(frame(label(ruler(Look(changes.before, whole).shade(), whole), f"Punto {index}"), whole, close))
+        for row, solid, text in ((1, changes.before, "prima"), (2, changes.after, "dopo")):
+            rows[row].append(label(ruler(Look(solid, close).shade(), close), f"Punto {index}, {text}"))
+    return sheet("Dettagli: dove la riduzione delle facce ha cambiato maggiormente la superficie", rows)
+
+
 # --- cartella -----------------------------------------------------------------------------
 
 
@@ -402,7 +460,7 @@ def draw(folder: Path, show=lambda text: None) -> Path:
     book = Book(before, changes, seams, gap_mm)
     out = folder.with_name(folder.name.removesuffix("_review") + "_pictures")
     out.mkdir(parents=True, exist_ok=True)
-    for old in (*out.glob("zone_*.png"), *out.glob("holes_*.png")):
+    for old in (*out.glob("zone_*.png"), *out.glob("holes_*.png"), *out.glob("details.png")):
         old.unlink()
 
     listed = []
@@ -432,9 +490,15 @@ def draw(folder: Path, show=lambda text: None) -> Path:
         title = "Fori nel modello originale. Anello rosso: da chiudere; blu: da tenere; giallo: sparito con una zona. Arancio: pieno, tagliato per vedere il foro"
         sheet(title, [tiles[at:at + columns] for at in range(0, len(tiles), columns)]).save(out / name)
         show(f"  {name}")
+    # Per la scultura il dettaglio sta negli altri file: qui il risultato è solo la copia leggera.
+    places = most_changed(changes) if changes and settings.get("target") != "sculpt" else []
+    if places:
+        details_picture(changes, places).save(out / "details.png")
+        show("  details.png")
     data.write_json(out / "pictures.json", data.for_json({
         "model": scene["model"], "size_mm": scene["size_mm"], "min_gap_mm": gap_mm, "hole_limit_mm": settings["hole_limit"],
         "zones": listed, "holes": entries,
+        "details": [{"picture": "details.png", "center_mm": place["center_mm"].tolist(), "turned_deg": place["turned_deg"]} for place in places],
         # Falso se dopo l'ultima riparazione è stata cambiata qualche scelta: le immagini del risultato sono ancora quelle di prima.
         "up_to_date": result is None or list(data.applied_choices(original)) == [scene["applied"], scene["applied_zones"]],
         "zones_not_pictured": len(zones) - len(listed), "holes_not_pictured": len(remaining) - len(entries), "holes_gone_with_zones": len(holes) - len(remaining),

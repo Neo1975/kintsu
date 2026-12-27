@@ -13,12 +13,13 @@ from meshclean.core import decimate, diagnose, export, fill, flatten, io, quad, 
 from meshclean.core.deviation import Reference, build_tree
 from meshclean.core.errors import MeshcleanError
 from meshclean.core.fit import Target, dress
+from meshclean.core.footing import footing
 from meshclean.core.holes import describe
 from meshclean.core.quadmesh import QuadMesh
 from meshclean.core.topology import cross_products
 from meshclean.review import data
 
-from .show import base_warnings, diagnosis_warnings, hole_warnings, pieces_warning, point, show_base, show_base_step, show_closeness, show_diagnosis, show_flattening, show_holes, show_seam, show_thickness, show_topology
+from .show import base_warnings, diagnosis_warnings, footing_warning, hole_warnings, pieces_warning, point, show_base, show_base_step, show_closeness, show_diagnosis, show_flattening, show_footing, show_holes, show_seam, show_thickness, show_topology
 
 # 4 volte la tolleranza "resina, standard" (0,05 mm) delle specifiche.
 DEFAULT_VOXEL_MM = 0.2
@@ -28,10 +29,10 @@ MAX_TRIANGLES = 10_000_000
 MIN_THICKNESS_MM = {"resin": 0.6, "filament": 1.0}
 # Vuoto minimo tra due superfici in mm: dove si toccano a tratti, sotto questo si uniscono e sopra si separano. Da tarare.
 MIN_GAP_MM = {"resin": 0.3, "filament": 0.5}
-# Scostamento ammesso in mm: punti di partenza, da tarare sulla stampa.
+# Scostamento ammesso in mm: punti di partenza, da tarare sulla stampa. A filamento 0,15 mm rovinava le scritte incise 0,3 mm.
 TOLERANCE_MM = {
     "resin": {"draft": 0.10, "standard": 0.05, "detailed": 0.02},
-    "filament": {"draft": 0.30, "standard": 0.15, "detailed": 0.10},
+    "filament": {"draft": 0.10, "standard": 0.05, "detailed": 0.02},
 }
 # Per la scultura senza --size: il modello si porta a questo lato, e la tolleranza è una quota della diagonale.
 SCULPT_SIZE_MM = 100.0
@@ -523,6 +524,9 @@ def build(settings: Settings, session: Session, mesh, before: dict, seams: seam.
     else:
         print("\nSpessori del risultato")
     show_thickness(after["thickness"])
+    if not settings.sculpt:
+        after["base"] = footing(*diagnose.as_arrays(result))
+        show_footing(after["base"])
     if not remade:
         show_holes(after)
         if after["self_intersecting_faces"]:
@@ -530,8 +534,13 @@ def build(settings: Settings, session: Session, mesh, before: dict, seams: seam.
             session.warn(f"restano {after['self_intersecting_faces']} facce incrociate: {advice}.")
         for warning in hole_warnings(after):
             session.warn(warning)
-    if not settings.sculpt and (warning := pieces_warning(after)):
-        session.warn(warning)
+    if not settings.sculpt:
+        found = [pieces_warning(after)]
+        # A resina il pezzo di solito sta sollevato sui supporti.
+        if settings.process == "filament":
+            found.append(footing_warning(after["base"], settings.flatten))
+        for warning in filter(None, found):
+            session.warn(warning)
     session.report["result"] = after
     base = detailed = None
     if settings.sculpt:
